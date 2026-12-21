@@ -1,0 +1,1766 @@
+//! The search: A* on the 3D grid, maze-grown Steiner trees for nets with many pads, and
+//! PathFinder's negotiated congestion (McMurchie and Ebeling, 1995) to settle who gets which cells.
+//! Every cost here is a heuristic. Nothing in this file has to be right for the output to be safe:
+//! `verify.rs` hands the result to the verified checker.
+
+use crate::board::{Board, ACROSS, DOWN};
+use crate::grid::{self, Grid, Maps, BLOCK};
+use crate::hints::Hints;
+use crate::text::Rng;
+use wend_check::Item;
+
+pub const OPEN: u8 = 0;
+pub const ROUTED: u8 = 1;
+/// Given up on: no room was left for it after negotiation, or the checker refused it.
+pub const FAILED: u8 = 2;
+/// No path exists even ignoring other nets: fixed copper or keepouts cut it off.
+pub const BLOCKED: u8 = 3;
+/// Not routed by request: a pour, or a `skip` hint.
+pub const SKIPPED: u8 = 4;
+/// At most one pad: nothing to connect.
+pub const SINGLE: u8 = 5;
+
+pub fn status_name(s: u8) -> &'static str {
+    match s {
+        OPEN => "open",
+        ROUTED => "routed",
+        FAILED => "failed",
+        BLOCKED => "blocked",
+        SKIPPED => "skipped",
+        _ => "single",
+    }
+}
+
+/// A pad's way onto the grid: the cells inside it, or one nearby cell and a short stub to it.
+pub struct Access {
+    pub cells: Vec<u32>,
+    /// (layer, cell) of a stub's grid end; the stub runs from the pad's centre.
+    pub stub: Option<(usize, u32)>,
+}
+
+pub struct NetRoute {
+    /// Each wire is a run of cells: consecutive cells are 8-neighbours on one layer, or the same
+    /// place on two layers (a via).
+    pub wires: Vec<Vec<u32>>,
+    /// Wires that an agent drew. They are never ripped up.
+    pub locked: Vec<Vec<u32>>,
+    pub status: u8,
+    pub claimed: Vec<u32>,
+    pub drilled: Vec<u32>,
+    pub noisy_cells: Vec<u32>,
+    /// Index into `board.terminals` for each pad of this net.
+    pub terms: Vec<usize>,
+    pub why: String,
+}
+
+pub struct Params {
+    pub seed: u64,
+    pub via_cost: u64,
+    /// Extra cost, in percent, of a step against a layer's preferred direction.
+    pub wrong_dir: u64,
+    /// The present-congestion factor, in percent, and its growth per iteration.
+    pub pres: u64,
+    pub pres_growth: u64,
+    pub hist_step: u32,
+    pub max_iters: u32,
+    pub stall_limit: u32,
+    pub noise_cost: u64,
+    /// The cost, in percent, of a cell that hugs the partner of a differential pair.
+    pub couple_pct: u64,
+    /// 0 keeps each layer's direction, 1 swaps them, 2 ignores them.
+    pub dir_mode: u8,
+}
+
+impl Params {
+    pub fn default() -> Params {
+        Params {
+            seed: 1,
+            via_cost: 800,
+            wrong_dir: 60,
+            pres: 50,
+            pres_growth: 150,
+            hist_step: 30,
+            max_iters: 40,
+            stall_limit: 8,
+            noise_cost: 40,
+            couple_pct: 55,
+            dir_mode: 0,
+        }
+    }
+}
+
+pub struct Router {
+    pub b: Board,
+    pub g: Grid,
+    pub maps: Maps,
+    /// Per victim (see `Maps::claim`) and cell: how many nets' copper would clash with that
+    /// victim's centre there. Index `victim * cells + cell`.
+    pub claims: Vec<u16>,
+    pub victims: usize,
+    /// Drill room taken by the vias of the net being routed now (per plane cell), so that its
+    /// own vias keep hole clearance from each other; cleared after each net.
+    own_drill: Vec<u16>,
+    own_list: Vec<u32>,
+    pub hist: Vec<u32>,
+    pub noise: Vec<u16>,
+    pub couple: Vec<u8>,
+    pub drills: Vec<u16>,
+    pub extra: Vec<u32>,
+    stamp: Vec<u32>,
+    epoch: u32,
+    pub nets: Vec<NetRoute>,
+    pub access: Vec<Access>,
+    pub p: Params,
+    pub hints: Hints,
+    pub iter: u32,
+    pub best: usize,
+    pub since_best: u32,
+    // Scratch for the search.
+    cost: Vec<u64>,
+    from: Vec<u32>,
+    seen: Vec<u32>,
+    target: Vec<u32>,
+    search_epoch: u32,
+    heap: Vec<(u64, u32)>,
+}
+
+const NONE: u32 = u32::MAX;
+const ORTH: u64 = 100;
+const DIAG: u64 = 141;
+
+fn heap_push(h: &mut Vec<(u64, u32)>, item: (u64, u32)) {
+    h.push(item);
+    let mut k = h.len() - 1;
+    while k > 0 {
+        let parent = (k - 1) / 2;
+        if h[parent].0 <= h[k].0 {
+            break;
+        }
+        h.swap(parent, k);
+        k = parent;
+    }
+}
+
+fn heap_pop(h: &mut Vec<(u64, u32)>) -> Option<(u64, u32)> {
+    if h.is_empty() {
+        return None;
+    }
+    let last = h.len() - 1;
+    h.swap(0, last);
+    let top = h.pop();
+    let n = h.len();
+    let mut k = 0;
+    loop {
+        let a = 2 * k + 1;
+        let b = a + 1;
+        let mut m = k;
+        if a < n && h[a].0 < h[m].0 {
+            m = a;
+        }
+        if b < n && h[b].0 < h[m].0 {
+            m = b;
+        }
+        if m == k {
+            break;
+        }
+        h.swap(k, m);
+        k = m;
+    }
+    top
+}
+
+fn absdiff(a: usize, b: usize) -> u64 {
+    if a < b { (b - a) as u64 } else { (a - b) as u64 }
+}
+
+impl Router {
+    pub fn new(b: Board, p: Params, hints: Hints) -> Router {
+        let g = Grid::new(&b);
+        let maps = grid::build(&b, &g);
+        let cells = g.cells();
+        let plane = g.plane();
+        let b_classes = b.classes.len();
+        let mut nets = Vec::new();
+        let mut n = 0;
+        while n < b.nets.len() {
+            nets.push(NetRoute {
+                wires: Vec::new(),
+                locked: Vec::new(),
+                status: OPEN,
+                claimed: Vec::new(),
+                drilled: Vec::new(),
+                noisy_cells: Vec::new(),
+                terms: Vec::new(),
+                why: String::new(),
+            });
+            n += 1;
+        }
+        let mut t = 0;
+        while t < b.terminals.len() {
+            let net = b.terminals[t].net as usize;
+            nets[net].terms.push(t);
+            t += 1;
+        }
+        let mut r = Router {
+            b,
+            g,
+            maps,
+            claims: vec![0; cells * 2 * b_classes],
+            victims: 2 * b_classes,
+            own_drill: vec![0; plane],
+            own_list: Vec::new(),
+            hist: vec![0; cells],
+            noise: vec![0; cells],
+            couple: vec![0; cells],
+            drills: vec![0; plane],
+            extra: vec![0; cells],
+            stamp: vec![0; cells * 2 * b_classes],
+            epoch: 0,
+            nets,
+            access: Vec::new(),
+            p,
+            hints,
+            iter: 0,
+            best: usize::MAX,
+            since_best: 0,
+            cost: vec![0; cells],
+            from: vec![NONE; cells],
+            seen: vec![0; cells],
+            target: vec![0; cells],
+            search_epoch: 0,
+            heap: Vec::new(),
+        };
+        r.apply_static_hints();
+        r.find_access();
+        let mut n = 1;
+        while n < r.nets.len() {
+            if r.nets[n].terms.len() <= 1 {
+                r.nets[n].status = SINGLE;
+            }
+            if r.b.class_of(n as u32).pour || r.b.nets[n].pour {
+                if r.fan_terms(n).is_empty() {
+                    r.nets[n].status = SKIPPED;
+                    r.nets[n].why = String::from("connected by a copper pour");
+                } else {
+                    // Pads on layers without the net's zone: each gets a via down to it.
+                    r.nets[n].status = OPEN;
+                }
+            }
+            n += 1;
+        }
+        r
+    }
+
+    /// Other nets' copper that a track of `net` centred at cell c would clash with (plus `net`'s own,
+    /// if it is claimed).
+    pub fn load(&self, net: u32, c: usize) -> u64 {
+        self.claims[2 * self.class(net) * self.g.cells() + c] as u64
+    }
+
+    /// The same for a via of `net`, on the cell's layer.
+    pub fn via_load(&self, net: u32, c: usize) -> u64 {
+        self.claims[(2 * self.class(net) + 1) * self.g.cells() + c] as u64
+    }
+
+    pub fn class(&self, net: u32) -> usize {
+        self.b.nets[net as usize].class
+    }
+
+    pub fn usable(&self, net: u32, c: usize) -> bool {
+        let a = self.maps.allow[self.class(net)][c];
+        a == 0 || a == net
+    }
+
+    /// Whether `net` may step from cell c by (di, dj) on its layer: the step's copper keeps clear of
+    /// fixed copper of other nets.
+    pub fn step_ok(&self, net: u32, c: usize, di: i64, dj: i64) -> bool {
+        match grid::step_key(&self.g, c, di, dj) {
+            Some(key) => {
+                let a = self.maps.step[self.class(net)][key];
+                a == 0 || a == net
+            }
+            None => false,
+        }
+    }
+
+    /// How many cells, steps and vias of a wire clash with fixed copper of other nets.
+    pub fn wire_faults(&self, net: u32, cells: &Vec<u32>) -> usize {
+        let mut bad = 0;
+        let mut k = 0;
+        while k < cells.len() {
+            let c = cells[k] as usize;
+            if !self.usable(net, c) {
+                bad += 1;
+            }
+            if k + 1 < cells.len() {
+                let d = cells[k + 1] as usize;
+                let (i, j, l) = self.g.ijl(c);
+                let (i2, j2, l2) = self.g.ijl(d);
+                if l != l2 {
+                    if !self.via_ok(net, j * self.g.nx + i) {
+                        bad += 1;
+                    }
+                } else if !self.step_ok(net, c, i2 as i64 - i as i64, j2 as i64 - j as i64) {
+                    bad += 1;
+                }
+            }
+            k += 1;
+        }
+        bad
+    }
+
+    fn via_ok(&self, net: u32, plane: usize) -> bool {
+        let a = self.maps.via_allow[self.class(net)][plane];
+        (a == 0 || a == net) && self.drills[plane] == 0 && self.own_drill[plane] == 0
+    }
+
+    /// Hints that change the maps: blocked regions and cost regions.
+    fn apply_static_hints(&mut self) {
+        let mut k = 0;
+        while k < self.hints.blocks.len() {
+            let (layer, i0, j0, i1, j1) = self.hints.blocks[k];
+            let mut l = 0;
+            while l < self.g.nl {
+                if layer < 0 || layer as usize == l {
+                    let mut j = j0;
+                    while j <= j1 && j < self.g.ny {
+                        let mut i = i0;
+                        while i <= i1 && i < self.g.nx {
+                            let at = self.g.at(i, j, l);
+                            let mut c = 0;
+                            while c < self.maps.allow.len() {
+                                self.maps.allow[c][at] = BLOCK;
+                                c += 1;
+                            }
+                            i += 1;
+                        }
+                        j += 1;
+                    }
+                }
+                l += 1;
+            }
+            k += 1;
+        }
+        let mut k = 0;
+        while k < self.hints.avoids.len() {
+            let a = &self.hints.avoids[k];
+            if a.net == 0 {
+                let mut l = 0;
+                while l < self.g.nl {
+                    if a.layer < 0 || a.layer as usize == l {
+                        let mut j = a.j0;
+                        while j <= a.j1 && j < self.g.ny {
+                            let mut i = a.i0;
+                            while i <= a.i1 && i < self.g.nx {
+                                let at = self.g.at(i, j, l);
+                                self.extra[at] = self.extra[at].saturating_add(a.cost);
+                                i += 1;
+                            }
+                            j += 1;
+                        }
+                    }
+                    l += 1;
+                }
+            }
+            k += 1;
+        }
+    }
+
+    /// For each pad, the grid cells inside it that its net may use, or failing that the nearest
+    /// such cell and a stub to it.
+    fn find_access(&mut self) {
+        let mut t = 0;
+        while t < self.b.terminals.len() {
+            let net = self.b.terminals[t].net;
+            let pad = self.b.fixed[self.b.terminals[t].items[0]];
+            let mut cells = Vec::new();
+            // Cells whose centre is well inside the copper (by a quarter of its narrow half-side
+            // in each direction), so a track's end is clearly on the pad; edge cells only if no
+            // cell is that deep.
+            let mut edge = Vec::new();
+            let items = self.b.terminals[t].items.clone();
+            for &it in &items {
+                let f = self.b.fixed[it];
+                let mut l = 0;
+                while l < self.g.nl {
+                    // The cell's centre must lie on the pad's copper, as KiCad wants a track's end
+                    // inside the pad. (The checker's `touch` is looser: copper touching copper.)
+                    let reach = f.r;
+                    let (i0, j0, i1, j1) = self.g.span(f.x, f.y, f.hw, f.hh, reach);
+                    if f.layers & (1 << l) != 0 {
+                        let mut j = j0;
+                        while j <= j1 {
+                            let mut i = i0;
+                            while i <= i1 {
+                                let (x, y) = self.g.center(i, j);
+                                // The centre lies on the item's copper: within its box grown by r.
+                                let dx = (if x < f.x { f.x - x } else { x - f.x }).saturating_sub(f.hw) as u128;
+                                let dy = (if y < f.y { f.y - y } else { y - f.y }).saturating_sub(f.hh) as u128;
+                                let inside = dx * dx + dy * dy <= (reach as u128) * (reach as u128);
+                                let at = self.g.at(i, j, l);
+                                if inside && self.usable(net, at) {
+                                    let m = ((if f.hw < f.hh { f.hw } else { f.hh }) + f.r) / 4;
+                                    let deep = on_copper(&f, x + m, y) && on_copper(&f, x.saturating_sub(m), y)
+                                        && on_copper(&f, x, y + m) && on_copper(&f, x, y.saturating_sub(m));
+                                    let list = if deep { &mut cells } else { &mut edge };
+                                    let mut dup = false;
+                                    for &c in list.iter() {
+                                        if c == at as u32 {
+                                            dup = true;
+                                        }
+                                    }
+                                    if !dup {
+                                        list.push(at as u32);
+                                    }
+                                }
+                                i += 1;
+                            }
+                            j += 1;
+                        }
+                    }
+                    l += 1;
+                }
+            }
+            if cells.is_empty() {
+                cells = edge;
+            }
+            let mut stub = None;
+            if cells.is_empty() {
+                stub = self.find_stub(net, &pad);
+                if let Some((_, c)) = stub {
+                    cells.push(c);
+                }
+            }
+            self.access.push(Access { cells, stub });
+            t += 1;
+        }
+    }
+
+    /// The nearest usable cell, on one of the pad's layers, that a straight stub from the pad's
+    /// centre reaches without clashing with fixed copper of another net.
+    fn find_stub(&self, net: u32, pad: &Item) -> Option<(usize, u32)> {
+        let (ci, cj) = self.g.nearest(pad.x, pad.y);
+        let mut best: Option<(u64, usize, u32)> = None;
+        // Far enough to leave the pad's row: its long half-side, plus a track and its clearance.
+        let long = (if pad.hw > pad.hh { pad.hw } else { pad.hh }) + pad.r;
+        let c = self.b.class_of(net);
+        let radius = ((long + c.width[0] + c.clearance) / self.g.pitch + 2) as i64;
+        let mut l = 0;
+        while l < self.g.nl {
+            if pad.layers & (1 << l) != 0 {
+                let mut dj = -radius;
+                while dj <= radius {
+                    let mut di = -radius;
+                    while di <= radius {
+                        let i = ci as i64 + di;
+                        let j = cj as i64 + dj;
+                        if i >= 0 && j >= 0 && (i as usize) < self.g.nx && (j as usize) < self.g.ny {
+                            let at = self.g.at(i as usize, j as usize, l);
+                            if self.usable(net, at) {
+                                let (x, y) = self.g.center(i as usize, j as usize);
+                                let s = self.stub_item(net, l, pad, x, y);
+                                if self.stub_clear(&s) {
+                                    let d = absdiff(x as usize, pad.x as usize) + absdiff(y as usize, pad.y as usize);
+                                    let better = match best {
+                                        Some((bd, _, _)) => d < bd,
+                                        None => true,
+                                    };
+                                    if better {
+                                        best = Some((d, l, at as u32));
+                                    }
+                                }
+                            }
+                        }
+                        di += 1;
+                    }
+                    dj += 1;
+                }
+            }
+            l += 1;
+        }
+        match best {
+            Some((_, l, c)) => Some((l, c)),
+            None => None,
+        }
+    }
+
+    /// A straight piece of track from (x1, y1) to (x2, y2): exact if it runs along an axis, and
+    /// otherwise the box between its ends, which covers it.
+    /// The width of the stub into a pad: the net's track width, necked down to the pad's narrow
+    /// side when the pad is narrower (a fine-pitch pin on a wide power net), but no thinner than
+    /// the thinnest class on the board.
+    pub fn stub_width(&self, net: u32, layer: usize, pad: &Item) -> u64 {
+        let w = self.b.width(net, layer);
+        let narrow = 2 * ((if pad.hw < pad.hh { pad.hw } else { pad.hh }) + pad.r);
+        let mut least = w;
+        for c in &self.b.classes {
+            if c.width[layer] < least {
+                least = c.width[layer];
+            }
+        }
+        if narrow >= w {
+            w
+        } else if narrow > least {
+            narrow
+        } else {
+            least
+        }
+    }
+
+    pub fn stub_item(&self, net: u32, layer: usize, pad: &Item, x2: u64, y2: u64) -> Item {
+        let w = self.stub_width(net, layer, pad);
+        let x1 = pad.x;
+        let y1 = pad.y;
+        let lo_x = if x1 < x2 { x1 } else { x2 };
+        let lo_y = if y1 < y2 { y1 } else { y2 };
+        let hw = (if x1 < x2 { x2 - x1 } else { x1 - x2 }) / 2;
+        let hh = (if y1 < y2 { y2 - y1 } else { y1 - y2 }) / 2;
+        // Odd spans round the half-size up, so the box still covers both ends.
+        let ex = (if x1 < x2 { x2 - x1 } else { x1 - x2 }) % 2;
+        let ey = (if y1 < y2 { y2 - y1 } else { y1 - y2 }) % 2;
+        Item {
+            net,
+            layers: 1 << layer,
+            x: lo_x + hw,
+            y: lo_y + hh,
+            hw: hw + ex,
+            hh: hh + ey,
+            r: w / 2,
+            clr: self.b.class_of(net).clearance,
+        }
+    }
+
+    fn stub_clear(&self, s: &Item) -> bool {
+        for f in &self.b.fixed {
+            if f.layers & s.layers != 0 && f.net != s.net && !grid::apart(s, f) {
+                return false;
+            }
+        }
+        true
+    }
+
+    // ---- Claims: the cells each routed net keeps other nets out of.
+
+    /// The cells a net's copper covers: its wires, the corners of its 45° steps, and its vias on
+    /// every layer.
+    pub fn touched(&self, net: usize) -> Vec<u32> {
+        let mut out = Vec::new();
+        for wire in &self.nets[net].locked {
+            self.wire_touched(wire, &mut out);
+        }
+        for wire in &self.nets[net].wires {
+            self.wire_touched(wire, &mut out);
+        }
+        out
+    }
+
+    /// Appends the cells one wire covers: its own, every layer where it changes layer, and both
+    /// corner cells of a diagonal step.
+    pub fn wire_touched(&self, wire: &Vec<u32>, out: &mut Vec<u32>) {
+        let mut k = 0;
+        while k < wire.len() {
+            let c = wire[k] as usize;
+            out.push(c as u32);
+            if k + 1 < wire.len() {
+                let d = wire[k + 1] as usize;
+                let (i, j, l) = self.g.ijl(c);
+                let (i2, j2, l2) = self.g.ijl(d);
+                if l != l2 {
+                    let mut m = 0;
+                    while m < self.g.nl {
+                        out.push(self.g.at(i, j, m) as u32);
+                        m += 1;
+                    }
+                } else if i != i2 && j != j2 {
+                    out.push(self.g.at(i2, j, l) as u32);
+                    out.push(self.g.at(i, j2, l) as u32);
+                }
+            }
+            k += 1;
+        }
+    }
+
+    /// The plane cells where this net has vias.
+    pub fn vias(&self, net: usize) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut w = 0;
+        let total = self.nets[net].wires.len() + self.nets[net].locked.len();
+        while w < total {
+            let wire = if w < self.nets[net].locked.len() {
+                &self.nets[net].locked[w]
+            } else {
+                &self.nets[net].wires[w - self.nets[net].locked.len()]
+            };
+            let mut k = 0;
+            while k + 1 < wire.len() {
+                let (i, j, l) = self.g.ijl(wire[k] as usize);
+                let (_, _, l2) = self.g.ijl(wire[k + 1] as usize);
+                if l != l2 {
+                    let p = (j * self.g.nx + i) as u32;
+                    let mut seen = false;
+                    for &q in &out {
+                        if q == p {
+                            seen = true;
+                        }
+                    }
+                    if !seen {
+                        out.push(p);
+                    }
+                }
+                k += 1;
+            }
+            w += 1;
+        }
+        out
+    }
+
+    fn mark(&mut self, at: i64, list: &mut Vec<u32>) {
+        if at < 0 || at as usize >= self.claims.len() {
+            return;
+        }
+        let a = at as usize;
+        if self.stamp[a] != self.epoch {
+            self.stamp[a] = self.epoch;
+            self.claims[a] = self.claims[a].saturating_add(1);
+            list.push(a as u32);
+        }
+    }
+
+    pub fn add_claims(&mut self, net: usize) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.epoch = 1;
+            let mut k = 0;
+            while k < self.stamp.len() {
+                self.stamp[k] = 0;
+                k += 1;
+            }
+        }
+        let k = self.class(net as u32);
+        let cells = self.g.cells() as i64;
+        let mut list = Vec::new();
+        let touched = self.touched(net);
+        for &t in &touched {
+            let (i, j, l) = self.g.ijl(t as usize);
+            let mut v = 0;
+            while v < self.victims {
+                let offs = self.maps.claim[k][l][v].clone();
+                for &(di, dj) in &offs {
+                    let ii = i as i64 + di as i64;
+                    let jj = j as i64 + dj as i64;
+                    if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
+                        let at = v as i64 * cells + self.g.at(ii as usize, jj as usize, l) as i64;
+                        self.mark(at, &mut list);
+                    }
+                }
+                v += 1;
+            }
+        }
+        let vias = self.vias(net);
+        let mut drilled = Vec::new();
+        for &p in &vias {
+            let i = p as usize % self.g.nx;
+            let j = p as usize / self.g.nx;
+            let mut l = 0;
+            while l < self.g.nl {
+                let mut v = 0;
+                while v < self.victims {
+                    let offs = self.maps.via_claim[k][l][v].clone();
+                    for &(di, dj) in &offs {
+                        let ii = i as i64 + di as i64;
+                        let jj = j as i64 + dj as i64;
+                        if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
+                            let at = v as i64 * cells + self.g.at(ii as usize, jj as usize, l) as i64;
+                            self.mark(at, &mut list);
+                        }
+                    }
+                    v += 1;
+                }
+                l += 1;
+            }
+            for &(di, dj) in &self.maps.drill_claim[k] {
+                let ii = i as i64 + di as i64;
+                let jj = j as i64 + dj as i64;
+                if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
+                    drilled.push((jj as usize * self.g.nx + ii as usize) as u32);
+                }
+            }
+        }
+        for &d in &drilled {
+            self.drills[d as usize] = self.drills[d as usize].saturating_add(1);
+        }
+        let mut noisy = Vec::new();
+        if self.b.class_of(net as u32).noisy {
+            let reach = 4i64;
+            for &t in &touched {
+                let (i, j, l) = self.g.ijl(t as usize);
+                let mut dj = -reach;
+                while dj <= reach {
+                    let mut di = -reach;
+                    while di <= reach {
+                        let ii = i as i64 + di;
+                        let jj = j as i64 + dj;
+                        if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
+                            let at = self.g.at(ii as usize, jj as usize, l);
+                            self.noise[at] = self.noise[at].saturating_add(1);
+                            noisy.push(at as u32);
+                        }
+                        di += 1;
+                    }
+                    dj += 1;
+                }
+            }
+        }
+        self.nets[net].claimed = list;
+        self.nets[net].drilled = drilled;
+        self.nets[net].noisy_cells = noisy;
+    }
+
+    pub fn remove_claims(&mut self, net: usize) {
+        let list = std::mem::take(&mut self.nets[net].claimed);
+        for &c in &list {
+            self.claims[c as usize] = self.claims[c as usize].saturating_sub(1);
+        }
+        let list = std::mem::take(&mut self.nets[net].drilled);
+        for &c in &list {
+            self.drills[c as usize] = self.drills[c as usize].saturating_sub(1);
+        }
+        let list = std::mem::take(&mut self.nets[net].noisy_cells);
+        for &c in &list {
+            self.noise[c as usize] = self.noise[c as usize].saturating_sub(1);
+        }
+    }
+
+    /// Rips up a net's unlocked wires.
+    pub fn rip(&mut self, net: usize) {
+        self.remove_claims(net);
+        self.nets[net].wires = Vec::new();
+        if !self.nets[net].locked.is_empty() {
+            self.add_claims(net);
+        }
+    }
+
+    /// The cells of `net` that another net also claims.
+    pub fn clashes(&self, net: usize) -> Vec<u32> {
+        let mut out = Vec::new();
+        if self.nets[net].claimed.is_empty() {
+            return out;
+        }
+        let n = net as u32;
+        for &t in &self.touched(net) {
+            if self.load(n, t as usize) >= 2 {
+                out.push(t);
+            }
+        }
+        for &p in &self.vias(net) {
+            let i = p as usize % self.g.nx;
+            let j = p as usize / self.g.nx;
+            let mut l = 0;
+            while l < self.g.nl {
+                let at = self.g.at(i, j, l);
+                if self.via_load(n, at) >= 2 {
+                    out.push(at as u32);
+                }
+                l += 1;
+            }
+        }
+        out
+    }
+
+    // ---- The search
+
+    fn step_cost(&self, net: u32, c: usize, diag: bool, di: i64, dj: i64, l: usize, corners: (usize, usize)) -> u64 {
+        let k = self.class(net);
+        let mut base = if diag { DIAG } else { ORTH };
+        let mut dir = self.b.layers[l].dir;
+        if self.p.dir_mode == 1 {
+            dir = if dir == ACROSS { DOWN } else if dir == DOWN { ACROSS } else { dir };
+        } else if self.p.dir_mode == 2 {
+            dir = 0;
+        }
+        if (dir == ACROSS && dj != 0) || (dir == DOWN && di != 0) {
+            base = base * (100 + if diag { self.p.wrong_dir / 2 } else { self.p.wrong_dir }) / 100;
+        }
+        base = base * self.b.classes[k].layer_cost[l] as u64 / 100;
+        base = base * self.hints.layer_pct(net, l) / 100;
+        let mut cong = self.load(net, c);
+        if diag {
+            cong += self.load(net, corners.0) + self.load(net, corners.1);
+        }
+        let mut cost = (base + self.hist[c] as u64) * (100 + self.p.pres * cong) / 100;
+        if self.b.class_of(net).quiet {
+            cost += self.noise[c] as u64 * self.p.noise_cost;
+        }
+        if self.couple[c] != 0 {
+            cost = cost * self.p.couple_pct / 100;
+        }
+        cost += self.extra[c] as u64 + self.hints.avoid_cost(net, &self.g, c);
+        if cost == 0 { 1 } else { cost }
+    }
+
+    /// The cheapest path from any source to any marked target, inside the window. The heuristic is
+    /// the octile distance to the targets' bounding box, which never overestimates.
+    fn search(&mut self, net: u32, sources: &Vec<u32>, targets: &Vec<u32>, window: (usize, usize, usize, usize)) -> Option<Vec<u32>> {
+        self.search_epoch = self.search_epoch.wrapping_add(1);
+        if self.search_epoch == 0 {
+            self.search_epoch = 1;
+            let mut k = 0;
+            while k < self.seen.len() {
+                self.seen[k] = 0;
+                self.target[k] = 0;
+                k += 1;
+            }
+        }
+        let ep = self.search_epoch;
+        let (wi0, wj0, wi1, wj1) = window;
+        let mut ti0 = usize::MAX;
+        let mut tj0 = usize::MAX;
+        let mut ti1 = 0;
+        let mut tj1 = 0;
+        for &t in targets {
+            self.target[t as usize] = ep;
+            let (i, j, _) = self.g.ijl(t as usize);
+            ti0 = grid::min(ti0, i);
+            tj0 = grid::min(tj0, j);
+            ti1 = grid::max(ti1, i);
+            tj1 = grid::max(tj1, j);
+        }
+        let min_step = ORTH * self.min_layer_pct(net) / 100;
+        self.heap.clear();
+        for &s in sources {
+            let s = s as usize;
+            self.seen[s] = ep;
+            self.cost[s] = 0;
+            self.from[s] = NONE;
+            let h = self.guess(s, (ti0, tj0, ti1, tj1), min_step);
+            heap_push(&mut self.heap, (h, s as u32));
+        }
+        let nx = self.g.nx;
+        let ny = self.g.ny;
+        let nl = self.g.nl;
+        let mut found = NONE;
+        let mut heap = std::mem::take(&mut self.heap);
+        while let Some((f, c32)) = heap_pop(&mut heap) {
+            let c = c32 as usize;
+            let (i, j, l) = self.g.ijl(c);
+            let here = self.cost[c];
+            if f > here + self.guess(c, (ti0, tj0, ti1, tj1), min_step) {
+                continue; // a stale entry
+            }
+            if self.target[c] == ep {
+                found = c as u32;
+                break;
+            }
+            // Moves on this layer.
+            let mut dj = -1i64;
+            while dj <= 1 {
+                let mut di = -1i64;
+                while di <= 1 {
+                    if di == 0 && dj == 0 {
+                        di += 1;
+                        continue;
+                    }
+                    let ii = i as i64 + di;
+                    let jj = j as i64 + dj;
+                    if ii < wi0 as i64 || jj < wj0 as i64 || ii > wi1 as i64 || jj > wj1 as i64 || ii >= nx as i64 || jj >= ny as i64 {
+                        di += 1;
+                        continue;
+                    }
+                    let d = self.g.at(ii as usize, jj as usize, l);
+                    let diag = di != 0 && dj != 0;
+                    let corners = if diag {
+                        (self.g.at(ii as usize, j, l), self.g.at(i, jj as usize, l))
+                    } else {
+                        (d, d)
+                    };
+                    if !self.usable(net, d) || !self.step_ok(net, c, di, dj) {
+                        di += 1;
+                        continue;
+                    }
+                    let next = here + self.step_cost(net, d, diag, di, dj, l, corners);
+                    if self.seen[d] != ep || next < self.cost[d] {
+                        self.seen[d] = ep;
+                        self.cost[d] = next;
+                        self.from[d] = c as u32;
+                        let h = self.guess(d, (ti0, tj0, ti1, tj1), min_step);
+                        heap_push(&mut heap, (next + h, d as u32));
+                    }
+                    di += 1;
+                }
+                dj += 1;
+            }
+            // Vias to every other layer.
+            let plane = j * nx + i;
+            if nl > 1 && self.via_ok(net, plane) {
+                let mut cong = 0u64;
+                let mut m = 0;
+                while m < nl {
+                    cong += self.via_load(net, self.g.at(i, j, m));
+                    m += 1;
+                }
+                let k = self.class(net);
+                let base = self.p.via_cost * self.hints.via_pct(net) / 100;
+                let vcost = (base + self.hist[c] as u64) * (100 + self.p.pres * cong) / 100;
+                let _ = k;
+                let mut m = 0;
+                while m < nl {
+                    if m != l {
+                        let d = self.g.at(i, j, m);
+                        if self.usable(net, d) {
+                            let next = here + vcost;
+                            if self.seen[d] != ep || next < self.cost[d] {
+                                self.seen[d] = ep;
+                                self.cost[d] = next;
+                                self.from[d] = c as u32;
+                                let h = self.guess(d, (ti0, tj0, ti1, tj1), min_step);
+                                heap_push(&mut heap, (next + h, d as u32));
+                            }
+                        }
+                    }
+                    m += 1;
+                }
+            }
+        }
+        heap.clear();
+        self.heap = heap;
+        if found == NONE {
+            return None;
+        }
+        let mut path = Vec::new();
+        let mut c = found;
+        while c != NONE {
+            path.push(c);
+            c = self.from[c as usize];
+        }
+        path.reverse();
+        Some(path)
+    }
+
+    fn min_layer_pct(&self, net: u32) -> u64 {
+        let k = self.class(net);
+        let mut m = 1000;
+        let mut l = 0;
+        while l < self.g.nl {
+            let v = self.b.classes[k].layer_cost[l] as u64 * self.hints.layer_pct(net, l) / 100;
+            if v < m {
+                m = v;
+            }
+            l += 1;
+        }
+        m
+    }
+
+    fn guess(&self, c: usize, b: (usize, usize, usize, usize), min_step: u64) -> u64 {
+        let (i, j, _) = self.g.ijl(c);
+        let dx = if i < b.0 { (b.0 - i) as u64 } else if i > b.2 { (i - b.2) as u64 } else { 0 };
+        let dy = if j < b.1 { (b.1 - j) as u64 } else if j > b.3 { (j - b.3) as u64 } else { 0 };
+        let (lo, hi) = if dx < dy { (dx, dy) } else { (dy, dx) };
+        (lo * DIAG + (hi - lo) * ORTH) * min_step / ORTH
+    }
+
+    fn window(&self, net: usize, margin: usize) -> (usize, usize, usize, usize) {
+        let mut i0 = usize::MAX;
+        let mut j0 = usize::MAX;
+        let mut i1 = 0;
+        let mut j1 = 0;
+        for &t in &self.nets[net].terms {
+            for &c in &self.access[t].cells {
+                let (i, j, _) = self.g.ijl(c as usize);
+                i0 = grid::min(i0, i);
+                j0 = grid::min(j0, j);
+                i1 = grid::max(i1, i);
+                j1 = grid::max(j1, j);
+            }
+        }
+        for &(n, c) in &self.hints.waypoints {
+            if n as usize == net {
+                let (i, j, _) = self.g.ijl(c as usize);
+                i0 = grid::min(i0, i);
+                j0 = grid::min(j0, j);
+                i1 = grid::max(i1, i);
+                j1 = grid::max(j1, j);
+            }
+        }
+        if i0 == usize::MAX {
+            return (0, 0, self.g.nx - 1, self.g.ny - 1);
+        }
+        let m = grid::max(margin, grid::max((i1 - i0) / 4, (j1 - j0) / 4));
+        (i0.saturating_sub(m), j0.saturating_sub(m), grid::min(i1 + m, self.g.nx - 1), grid::min(j1 + m, self.g.ny - 1))
+    }
+
+    /// Connects every pad of a net: a maze-grown Steiner tree. The tree starts at the locked wires or
+    /// the first pad, passes the agent's waypoints in order, and then grows to the nearest pad left.
+    /// Whether `net` is a poured net routed only by fanning its pads out to its zone's layer.
+    pub fn is_fanout(&self, net: usize) -> bool {
+        (self.b.class_of(net as u32).pour || self.b.nets[net].pour) && self.b.nets[net].zones != 0
+    }
+
+    /// The terminals of a poured net whose pads lie on none of its zone layers.
+    pub fn fan_terms(&self, net: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        if !self.is_fanout(net) {
+            return out;
+        }
+        let zones = self.b.nets[net].zones;
+        for &t in &self.nets[net].terms {
+            let mut layers = 0u32;
+            for &it in &self.b.terminals[t].items {
+                layers |= self.b.fixed[it].layers;
+            }
+            if layers & zones == 0 {
+                out.push(t);
+            }
+        }
+        out
+    }
+
+    /// A poured net: from each pad that is off its zone layers, a short track to a via site and a
+    /// through via, which reaches the zone. Prefers a via beside the pad to one inside it.
+    fn route_fanout(&mut self, net: usize) -> bool {
+        let zones = self.b.nets[net].zones;
+        let mut zl = 0;
+        while zones & (1 << zl) == 0 {
+            zl += 1;
+        }
+        let reach = crate::grid::max(8, (1_500_000 / self.g.pitch) as usize);
+        let mut wires = Vec::new();
+        let mut missed: Vec<String> = Vec::new();
+        for t in self.fan_terms(net) {
+            let sources = self.access[t].cells.clone();
+            if sources.is_empty() {
+                let pad = self.b.fixed[self.b.terminals[t].items[0]];
+                missed.push(self.pad_where(&pad));
+                continue;
+            }
+            let (ci, cj, _) = self.g.ijl(sources[0] as usize);
+            let i0 = ci.saturating_sub(reach);
+            let j0 = cj.saturating_sub(reach);
+            let i1 = crate::grid::min(ci + reach, self.g.nx - 1);
+            let j1 = crate::grid::min(cj + reach, self.g.ny - 1);
+            let mut layers = Vec::new();
+            for &c in &sources {
+                let (_, _, l) = self.g.ijl(c as usize);
+                let mut seen = false;
+                for &m in &layers {
+                    if m == l {
+                        seen = true;
+                    }
+                }
+                if !seen {
+                    layers.push(l);
+                }
+            }
+            // Via sites: free of other nets' claims if possible, and outside the pad if possible.
+            let mut tiers: Vec<Vec<u32>> = vec![Vec::new(), Vec::new(), Vec::new()];
+            let mut j = j0;
+            while j <= j1 {
+                let mut i = i0;
+                while i <= i1 {
+                    let plane = j * self.g.nx + i;
+                    if self.via_ok(net as u32, plane) {
+                        for &l in &layers {
+                            let c = self.g.at(i, j, l);
+                            if self.usable(net as u32, c) {
+                                let mut in_pad = false;
+                                for &s0 in &sources {
+                                    if s0 as usize == c {
+                                        in_pad = true;
+                                    }
+                                }
+                                let mut busy = 0;
+                                let mut m = 0;
+                                while m < self.g.nl {
+                                    busy += self.via_load(net as u32, self.g.at(i, j, m));
+                                    m += 1;
+                                }
+                                let tier = if busy > 0 { 2 } else if in_pad { 1 } else { 0 };
+                                tiers[tier].push(c as u32);
+                            }
+                        }
+                    }
+                    i += 1;
+                }
+                j += 1;
+            }
+            let mut path = None;
+            let mut k = 0;
+            while k < 3 && path.is_none() {
+                if !tiers[k].is_empty() {
+                    let targets = tiers[k].clone();
+                    path = self.search(net as u32, &sources, &targets, (i0, j0, i1, j1));
+                }
+                k += 1;
+            }
+            let mut path = match path {
+                Some(p) => p,
+                None => {
+                    // This pad stays unconnected (reported); the net's other pads still get theirs.
+                    let pad = self.b.fixed[self.b.terminals[t].items[0]];
+                    missed.push(self.pad_where(&pad));
+                    continue;
+                }
+            };
+            let last = path[path.len() - 1] as usize;
+            let (i, j, l) = self.g.ijl(last);
+            if l != zl {
+                path.push(self.g.at(i, j, zl) as u32);
+            } else {
+                // Already on the zone's layer (a pad there would not need a fan-out): any other layer
+                // makes the via.
+                path.push(self.g.at(i, j, if zl == 0 { 1 } else { 0 }) as u32);
+            }
+            self.stamp_own_vias(net, &path);
+            wires.push(path);
+        }
+        self.nets[net].why = if missed.is_empty() {
+            String::new()
+        } else {
+            format!("{} pads have no room for a via to the zone: {}", missed.len(), missed.join(", "))
+        };
+        let any = !wires.is_empty();
+        self.nets[net].wires = wires;
+        any
+    }
+
+    pub fn route_net(&mut self, net: usize) -> bool {
+        self.clear_own();
+        if self.is_fanout(net) {
+            let ok = self.route_fanout(net);
+            self.clear_own();
+            return ok;
+        }
+        for w in self.nets[net].locked.clone() {
+            self.stamp_own_vias(net, &w);
+        }
+        let ok = self.route_net_inner(net);
+        self.clear_own();
+        ok
+    }
+
+    fn clear_own(&mut self) {
+        for &p in &self.own_list {
+            self.own_drill[p as usize] = 0;
+        }
+        self.own_list = Vec::new();
+    }
+
+    fn take_own(&mut self, plane: usize) {
+        if self.own_drill[plane] == 0 {
+            self.own_list.push(plane as u32);
+        }
+        self.own_drill[plane] = self.own_drill[plane].saturating_add(1);
+    }
+
+    /// The plane cells of the vias in a wire: where it changes layer.
+    fn via_planes(&self, wire: &Vec<u32>) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut k = 1;
+        while k < wire.len() {
+            let (i, j, l) = self.g.ijl(wire[k - 1] as usize);
+            let (_, _, l2) = self.g.ijl(wire[k] as usize);
+            if l != l2 {
+                let p = j * self.g.nx + i;
+                let mut seen = false;
+                for &q in &out {
+                    if q == p {
+                        seen = true;
+                    }
+                }
+                if !seen {
+                    out.push(p);
+                }
+            }
+            k += 1;
+        }
+        out
+    }
+
+    /// Mark the drill room around each via of a wire as taken for the rest of this net.
+    fn stamp_own_vias(&mut self, net: usize, wire: &Vec<u32>) {
+        let k = self.class(net as u32);
+        let offs = self.maps.drill_claim[k].clone();
+        for p in self.via_planes(wire) {
+            let i = (p % self.g.nx) as i64;
+            let j = (p / self.g.nx) as i64;
+            for &(di, dj) in &offs {
+                let ii = i + di as i64;
+                let jj = j + dj as i64;
+                if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
+                    self.take_own(jj as usize * self.g.nx + ii as usize);
+                }
+            }
+        }
+    }
+
+    /// A via of the wire that is too close to an earlier via of the same wire, if any.
+    fn own_drill_clash(&self, net: usize, wire: &Vec<u32>) -> Option<usize> {
+        let c = self.b.class_of(net as u32);
+        let need = (c.via_drill + self.b.hole_clearance) as u128;
+        let planes = self.via_planes(wire);
+        let mut b = 1;
+        while b < planes.len() {
+            let mut a = 0;
+            while a < b {
+                let dx = (absdiff(planes[a] % self.g.nx, planes[b] % self.g.nx) as u64 * self.g.pitch) as u128;
+                let dy = (absdiff(planes[a] / self.g.nx, planes[b] / self.g.nx) as u64 * self.g.pitch) as u128;
+                if dx * dx + dy * dy < need * need {
+                    return Some(planes[b]);
+                }
+                a += 1;
+            }
+            b += 1;
+        }
+        None
+    }
+
+    fn route_net_inner(&mut self, net: usize) -> bool {
+        let terms = self.nets[net].terms.clone();
+        if terms.len() < 2 && self.nets[net].locked.is_empty() {
+            return true;
+        }
+        let mut done = vec![false; terms.len()];
+        let mut tree: Vec<u32> = Vec::new();
+        for w in &self.nets[net].locked {
+            for &c in w {
+                tree.push(c);
+            }
+        }
+        if tree.is_empty() {
+            for &c in &self.access[terms[0]].cells {
+                tree.push(c);
+            }
+            done[0] = true;
+        }
+        self.mark_reached(&terms, &tree, &mut done);
+        let mut waypoints = Vec::new();
+        for &(n, c) in &self.hints.waypoints {
+            if n as usize == net {
+                waypoints.push(c);
+            }
+        }
+        let mut wires = Vec::new();
+        let near = self.window(net, 12);
+        let full = (0, 0, self.g.nx - 1, self.g.ny - 1);
+        let mut w = 0;
+        loop {
+            let mut targets = Vec::new();
+            if w < waypoints.len() {
+                targets.push(waypoints[w]);
+            } else {
+                let mut k = 0;
+                while k < terms.len() {
+                    if !done[k] {
+                        for &c in &self.access[terms[k]].cells {
+                            targets.push(c);
+                        }
+                    }
+                    k += 1;
+                }
+            }
+            if targets.is_empty() {
+                let mut k = 0;
+                while k < terms.len() {
+                    if !done[k] {
+                        let pad = self.b.fixed[self.b.terminals[terms[k]].items[0]];
+                        self.nets[net].why = format!(
+                            "the pad at {} has no usable grid cell (try a finer --pitch, or `lock` a wire to it)",
+                            self.pad_where(&pad)
+                        );
+                        return false;
+                    }
+                    k += 1;
+                }
+                break;
+            }
+            if tree.is_empty() {
+                self.nets[net].why = String::from("a pad has no usable grid cell");
+                return false;
+            }
+            // A path may put two of its own vias too close together; ban the later one's spot
+            // and search again, a few times.
+            let mut path = None;
+            let mut tries = 0;
+            while tries < 8 {
+                let found = match self.search(net as u32, &tree, &targets, near) {
+                    Some(p) => Some(p),
+                    None => self.search(net as u32, &tree, &targets, full),
+                };
+                match found {
+                    Some(p) => match self.own_drill_clash(net, &p) {
+                        Some(bad) => {
+                            self.take_own(bad);
+                            tries += 1;
+                        }
+                        None => {
+                            path = Some(p);
+                            break;
+                        }
+                    },
+                    None => break,
+                }
+            }
+            let path = match path {
+                Some(p) => p,
+                None => {
+                    self.nets[net].why = if w < waypoints.len() {
+                        format!("no path to waypoint {}", w + 1)
+                    } else {
+                        String::from("no path to the remaining pads")
+                    };
+                    return false;
+                }
+            };
+            self.stamp_own_vias(net, &path);
+            for &c in &path {
+                tree.push(c);
+            }
+            self.mark_reached(&terms, &path, &mut done);
+            if path.len() > 1 {
+                wires.push(path);
+            }
+            w += 1;
+        }
+        self.nets[net].wires = wires;
+        true
+    }
+
+    pub fn pad_where(&self, pad: &Item) -> String {
+        format!(
+            "({}, {}) mm",
+            crate::text::mm(pad.x as i64 + self.b.origin.0),
+            crate::text::mm(pad.y as i64 + self.b.origin.1)
+        )
+    }
+
+    fn mark_reached(&self, terms: &Vec<usize>, cells: &Vec<u32>, done: &mut Vec<bool>) {
+        let mut k = 0;
+        while k < terms.len() {
+            if !done[k] {
+                'find: for &a in &self.access[terms[k]].cells {
+                    for &c in cells {
+                        if a == c {
+                            done[k] = true;
+                            break 'find;
+                        }
+                    }
+                }
+            }
+            k += 1;
+        }
+    }
+
+    /// The order in which to route: priority first, then differential pairs (partner before
+    /// follower), then short nets first. A seed shuffles nets of equal rank, for candidates.
+    pub fn order(&self) -> Vec<usize> {
+        let mut rng = Rng::new(self.p.seed);
+        let mut keyed: Vec<(u64, usize)> = Vec::new();
+        let mut n = 1;
+        while n < self.nets.len() {
+            let (i0, j0, i1, j1) = self.window(n, 0);
+            let span = ((i1 - i0) + (j1 - j0)) as u64;
+            let prio = self.b.class_of(n as u32).priority as u64 + self.hints.boost(n as u32);
+            let jitter = if self.p.seed == 1 { 0 } else { rng.below(span / 2 + 3) };
+            let rank = (1000 - prio.min(999)) * 1_000_000_000 + (span + jitter) * 10;
+            keyed.push((rank, n));
+            n += 1;
+        }
+        // Sort on the whole pair: ties in rank then go by net number, so every sort gives one order.
+        keyed.sort_unstable();
+        // Plane fan-outs first: escape vias next to their pads, as a person places them, before
+        // the signals take the room.
+        let mut fans = Vec::new();
+        let mut rest = Vec::new();
+        for &e in &keyed {
+            if self.is_fanout(e.1) {
+                fans.push(e);
+            } else {
+                rest.push(e);
+            }
+        }
+        keyed = fans;
+        keyed.append(&mut rest);
+        let mut out = Vec::new();
+        let mut placed = vec![false; self.nets.len()];
+        for &(_, n) in &keyed {
+            if placed[n] {
+                continue;
+            }
+            let pair = self.b.nets[n].pair as usize;
+            if pair != 0 && self.b.nets[n].follower && !placed[pair] {
+                out.push(pair);
+                placed[pair] = true;
+            }
+            out.push(n);
+            placed[n] = true;
+            if pair != 0 && !self.b.nets[n].follower && !placed[pair] {
+                out.push(pair);
+                placed[pair] = true;
+            }
+        }
+        out
+    }
+
+    /// Before a follower of a pair is routed, the cells just outside its partner's claim get cheaper.
+    fn mark_couple(&mut self, net: usize, on: bool) {
+        let pair = self.b.nets[net].pair as usize;
+        if pair == 0 || !self.b.nets[net].follower || self.nets[pair].claimed.is_empty() {
+            return;
+        }
+        let cells = self.g.cells();
+        let vt = 2 * self.class(net as u32);
+        let mut claimed = Vec::new();
+        for &x in &self.nets[pair].claimed {
+            if x as usize / cells == vt {
+                claimed.push((x as usize % cells) as u32);
+            }
+        }
+        if !on {
+            for &c in &claimed {
+                let (i, j, l) = self.g.ijl(c as usize);
+                self.clear_ring(i, j, l);
+            }
+            return;
+        }
+        // Use `stamp` of the partner's last claim: those cells have the partner's epoch only if no
+        // other net was claimed since, so recompute a fresh mark set instead.
+        self.search_epoch = self.search_epoch.wrapping_add(1);
+        let ep = self.search_epoch;
+        for &c in &claimed {
+            self.seen[c as usize] = ep;
+        }
+        for &c in &claimed {
+            let (i, j, l) = self.g.ijl(c as usize);
+            let mut dj = -1i64;
+            while dj <= 1 {
+                let mut di = -1i64;
+                while di <= 1 {
+                    let ii = i as i64 + di;
+                    let jj = j as i64 + dj;
+                    if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
+                        let at = self.g.at(ii as usize, jj as usize, l);
+                        if self.seen[at] != ep {
+                            self.couple[at] = 1;
+                        }
+                    }
+                    di += 1;
+                }
+                dj += 1;
+            }
+        }
+    }
+
+    fn clear_ring(&mut self, i: usize, j: usize, l: usize) {
+        let mut dj = -1i64;
+        while dj <= 1 {
+            let mut di = -1i64;
+            while di <= 1 {
+                let ii = i as i64 + di;
+                let jj = j as i64 + dj;
+                if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
+                    let at = self.g.at(ii as usize, jj as usize, l);
+                    self.couple[at] = 0;
+                }
+                di += 1;
+            }
+            dj += 1;
+        }
+    }
+
+    pub fn routable(&self, net: usize) -> bool {
+        let s = self.nets[net].status;
+        // A fanned-out pour is placed once, before the signals, and then stays.
+        let placed = self.is_fanout(net) && s == ROUTED;
+        s != SKIPPED && s != SINGLE && s != BLOCKED && !placed && !self.hints.skipped(net as u32)
+    }
+
+    /// Routes one net from scratch, ignoring nothing but its locked wires.
+    pub fn reroute(&mut self, net: usize) {
+        self.rip(net);
+        self.remove_claims(net);
+        self.mark_couple(net, true);
+        let ok = self.route_net(net);
+        self.mark_couple(net, false);
+        if ok {
+            self.nets[net].status = ROUTED;
+            self.nets[net].why = String::new();
+        } else {
+            self.nets[net].wires = Vec::new();
+            self.nets[net].status = FAILED;
+        }
+        self.add_claims(net);
+    }
+
+    /// Whether a net can be routed at all with the board empty of other routed nets: decides
+    /// between `failed` (crowded out) and `blocked` (cut off by fixed copper).
+    pub fn check_blocked(&mut self, net: usize) {
+        let saved_pres = self.p.pres;
+        // A huge present cost is still finite: blocked means no path even through other nets.
+        self.p.pres = 0;
+        let wires = std::mem::take(&mut self.nets[net].wires);
+        let ok = self.route_net(net);
+        self.nets[net].wires = wires;
+        self.p.pres = saved_pres;
+        if !ok {
+            self.nets[net].status = BLOCKED;
+        }
+    }
+
+    /// One PathFinder iteration: reroute the nets that clash (all of them on the first pass), then
+    /// raise history on the cells still shared and the price of sharing. Returns the clashing nets.
+    pub fn iterate(&mut self, order: &Vec<usize>) -> Vec<usize> {
+        let first = self.iter == 0;
+        for &n in order {
+            if !self.routable(n) {
+                continue;
+            }
+            let redo = first || self.nets[n].status == OPEN || self.nets[n].status == FAILED || !self.clashes(n).is_empty();
+            if redo {
+                self.reroute(n);
+                if self.nets[n].status == FAILED && self.nets[n].wires.is_empty() {
+                    self.check_blocked(n);
+                }
+            }
+        }
+        let mut bad = Vec::new();
+        for &n in order {
+            let c = self.clashes(n);
+            if !c.is_empty() {
+                for &t in &c {
+                    self.hist[t as usize] = self.hist[t as usize].saturating_add(self.p.hist_step);
+                }
+                bad.push(n);
+            }
+        }
+        self.iter += 1;
+        self.p.pres = (self.p.pres * self.p.pres_growth / 100).min(100_000);
+        if bad.len() < self.best {
+            self.best = bad.len();
+            self.since_best = 0;
+        } else {
+            self.since_best += 1;
+        }
+        bad
+    }
+
+    /// Which wires of `net` stay joined to its root (its locked wires, or else its first pad)
+    /// once the wires marked in `gone` are taken away. A wire joins where it shares a cell with
+    /// the tree, as in `route_net_inner`, so a wire that grew from a gone one goes with it.
+    fn still_joined(&self, net: usize, gone: &Vec<bool>) -> Vec<bool> {
+        let wires = &self.nets[net].wires;
+        let mut tree: Vec<u32> = Vec::new();
+        for w in &self.nets[net].locked {
+            for &c in w {
+                tree.push(c);
+            }
+        }
+        if tree.is_empty() && !self.nets[net].terms.is_empty() {
+            for &c in &self.access[self.nets[net].terms[0]].cells {
+                tree.push(c);
+            }
+        }
+        tree.sort_unstable();
+        let mut keep = vec![false; wires.len()];
+        let mut grew = true;
+        while grew {
+            grew = false;
+            let mut k = 0;
+            while k < wires.len() {
+                if !keep[k] && !gone[k] {
+                    let mut hit = false;
+                    for &c in &wires[k] {
+                        if has(&tree, c) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if hit {
+                        keep[k] = true;
+                        grew = true;
+                        for &c in &wires[k] {
+                            tree.push(c);
+                        }
+                        tree.sort_unstable();
+                    }
+                }
+                k += 1;
+            }
+        }
+        keep
+    }
+
+    /// How many of the net's pads the kept wires (and its locked ones) reach. The first pad
+    /// counts as reached when there is no locked wire, being the root.
+    fn pads_reached(&self, net: usize, keep: &Vec<bool>) -> usize {
+        let mut cells: Vec<u32> = Vec::new();
+        for w in &self.nets[net].locked {
+            for &c in w {
+                cells.push(c);
+            }
+        }
+        let rooted = cells.is_empty();
+        let mut k = 0;
+        while k < self.nets[net].wires.len() {
+            if keep[k] {
+                for &c in &self.nets[net].wires[k] {
+                    cells.push(c);
+                }
+            }
+            k += 1;
+        }
+        cells.sort_unstable();
+        let terms = &self.nets[net].terms;
+        let mut count = 0;
+        let mut t = 0;
+        while t < terms.len() {
+            let mut reached = rooted && t == 0;
+            for &a in &self.access[terms[t]].cells {
+                if !reached && has(&cells, a) {
+                    reached = true;
+                }
+            }
+            if reached {
+                count += 1;
+            }
+            t += 1;
+        }
+        count
+    }
+
+    /// Whether the net's wires reach every one of its pads (a cut net doesn't).
+    pub fn joins_all(&self, net: usize) -> bool {
+        let keep = vec![true; self.nets[net].wires.len()];
+        self.pads_reached(net, &keep) == self.nets[net].terms.len()
+    }
+
+    /// Ends negotiation: while nets clash, give up one clashing wire, with any wire that grew from
+    /// it, rather than a whole net. The pick: the lowest priority net first, then the wire whose
+    /// loss leaves the fewest pads unjoined, then the one that clears the most clashing cells,
+    /// then the longest. The survivors share no cell. Returns a report line per net cut or dropped.
+    pub fn legalize(&mut self, order: &Vec<usize>) -> Vec<String> {
+        let mut cut: Vec<usize> = Vec::new();
+        let mut report = Vec::new();
+        loop {
+            // (priority rank, pads kept, cells cleared, cells lost), the larger the better.
+            let mut found = false;
+            let mut best_key = (0u64, 0u64, 0u64, 0u64);
+            let mut best_net = 0usize;
+            let mut best_keep: Vec<bool> = Vec::new();
+            for &n in order {
+                if self.nets[n].status != ROUTED || !self.nets[n].locked.is_empty() || self.is_fanout(n) {
+                    continue;
+                }
+                let mut clash = self.clashes(n);
+                if clash.is_empty() {
+                    continue;
+                }
+                clash.sort_unstable();
+                let prio = self.b.class_of(n as u32).priority as u64 + self.hints.boost(n as u32);
+                let count = self.nets[n].wires.len();
+                let mut k = 0;
+                while k < count {
+                    let mut cells = Vec::new();
+                    self.wire_touched(&self.nets[n].wires[k], &mut cells);
+                    let mut hits = 0u64;
+                    for &c in &cells {
+                        if has(&clash, c) {
+                            hits += 1;
+                        }
+                    }
+                    if hits > 0 {
+                        let mut gone = vec![false; count];
+                        gone[k] = true;
+                        let keep = self.still_joined(n, &gone);
+                        let kept = self.pads_reached(n, &keep) as u64;
+                        let mut lost = 0u64;
+                        let mut m = 0;
+                        while m < count {
+                            if !keep[m] {
+                                lost += self.nets[n].wires[m].len() as u64;
+                            }
+                            m += 1;
+                        }
+                        let total = self.nets[n].terms.len() as u64;
+                        let key = (1000 - prio.min(999), 1_000_000 - (total - kept.min(total)).min(999_999), hits, lost);
+                        if !found || key > best_key {
+                            found = true;
+                            best_key = key;
+                            best_net = n;
+                            best_keep = keep;
+                        }
+                    }
+                    k += 1;
+                }
+            }
+            if !found {
+                break;
+            }
+            {
+                let n = best_net;
+                let keep = std::mem::take(&mut best_keep);
+                {
+                    self.remove_claims(n);
+                    let old = std::mem::take(&mut self.nets[n].wires);
+                    let mut wires = Vec::new();
+                    let mut k = 0;
+                    while k < old.len() {
+                        if keep[k] {
+                            wires.push(old[k].clone());
+                        }
+                        k += 1;
+                    }
+                    self.nets[n].wires = wires;
+                    if self.nets[n].wires.is_empty() {
+                        self.nets[n].status = FAILED;
+                        self.nets[n].why = String::from("crowded out when negotiation ended");
+                    } else {
+                        self.add_claims(n);
+                    }
+                    let mut seen = false;
+                    for &c in &cut {
+                        if c == n {
+                            seen = true;
+                        }
+                    }
+                    if !seen {
+                        cut.push(n);
+                    }
+                }
+            }
+        }
+        for &n in &cut {
+            let name = self.b.nets[n].name.clone();
+            if self.nets[n].status == ROUTED {
+                let keep = vec![true; self.nets[n].wires.len()];
+                let kept = self.pads_reached(n, &keep);
+                let total = self.nets[n].terms.len();
+                self.nets[n].why = format!("{} of {} pads joined; the rest were crowded out when negotiation ended", kept, total);
+                report.push(format!("cut {}: kept {} of {} pads, gave up wires that clashed when negotiation ended", name, kept, total));
+            } else {
+                report.push(format!("dropped {}: clashed when negotiation ended", name));
+            }
+        }
+        report
+    }
+}
+
+/// Whether the sorted list holds c.
+fn has(sorted: &Vec<u32>, c: u32) -> bool {
+    let mut lo = 0;
+    let mut hi = sorted.len();
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if sorted[mid] < c {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo < sorted.len() && sorted[lo] == c
+}
+
+/// Whether the point lies on the item's copper: within its box grown by r.
+fn on_copper(f: &Item, x: u64, y: u64) -> bool {
+    let dx = (if x < f.x { f.x - x } else { x - f.x }).saturating_sub(f.hw) as u128;
+    let dy = (if y < f.y { f.y - y } else { y - f.y }).saturating_sub(f.hh) as u128;
+    dx * dx + dy * dy <= (f.r as u128) * (f.r as u128)
+}

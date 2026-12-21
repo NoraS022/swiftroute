@@ -1,0 +1,121 @@
+# wend file formats
+
+Every file is line-based text. Words are separated by spaces, and `#` starts a comment. The first line names the format and its version. Lengths are integer nanometres unless a line says mm.
+
+| File | Written by | Read by |
+|---|---|---|
+| `BOARD.wb` and `BOARD.wb.json` | `kicad_bridge.py export` | `wend route`, `kicad_bridge.py import/spice` |
+| `OUT/state.ws` | `wend` | `wend resume`, `show`, `check`, `export`, `metrics` |
+| `OUT/routes.wr` | `wend` | `kicad_bridge.py import` |
+| `OUT/metrics.txt` | `wend` | people, `kicad_bridge.py spice`, `spice-eval` |
+| `OUT/report.txt` | `wend` | people and agents |
+| `OUT/ask.md` | `wend`, when it pauses | the agent |
+| `HINTS` | the agent | `wend route/resume --hints` |
+| `OUT/candidates.md`, `OUT/cand-N/` | `wend candidates` | people, `spice-eval` |
+
+## Board: `.wb`
+
+Coordinates in the board file are local: nanometres from the corner of the board's bounding box. `origin` gives that corner in KiCad's coordinates. The bridge writes nets in this order: first the nets, then pads, then everything else.
+
+```
+wend-board 1
+origin X Y                    KiCad position of the local (0, 0)
+area X0 Y0 X1 Y1              where copper may go: the board shrunk by the edge clearance
+pitch P                       grid pitch (even)
+grid X Y                      centre of cell (0, 0); the bridge sets it so most pads sit on cells
+hole_clearance C              drill to drill
+layer NAME h|v|any [plane]    copper layers, top to bottom; preferred direction; a plane takes vias only
+class NAME width W clearance C via D DRILL [gap G] [priority P] [max_vias N]
+      [noisy] [quiet] [pour] [layer_width LAYER W] [layer_cost LAYER PERCENT]
+net ID NAME CLASS [pour]      IDs run 1, 2, 3…; a pour net is connected by a zone in KiCad, not routed
+zone NET LAYER                NET has a zone on LAYER. A pad of a poured net that is on none
+                              of its zone layers gets a short track and a via down to the zone
+                              (plane fan-out); if every pad is on a zone layer, the net is skipped
+pair P N                      a differential pair (N follows P at the class's gap)
+group NAME TARGET TOL NET...  length matching: every member within TOL of the longest
+                              (or of TARGET when TARGET > 0)
+pad NET LAYERS X Y HW HH R CLR [ISLAND]
+                              copper the net must connect to (a terminal)
+item NET LAYERS X Y HW HH R CLR
+                              fixed copper that need not be connected: kept tracks, pour pads,
+                              thermal rings, net-tie bridges; NET 0 is a keepout for everyone
+hole X Y R                    a drilled hole (pad or via drill)
+keepout LAYERS X Y HW HH [novia]
+                              no copper on these layers in the box; novia also bans vias
+```
+
+Every piece of copper is a **rounded rectangle**: the box `[X−HW, X+HW] × [Y−HH, Y+HH]` grown by `R`. A circle has `HW = HH = 0`. `LAYERS` is a bit mask where bit k is layer k. Bit 29 marks a drill and bit 30 marks a via barrel. `CLR` is the clearance that piece wants. Between two pieces the larger clearance applies.
+
+Pads that share an `ISLAND` number are one terminal: they are already joined by kept copper.
+
+`BOARD.wb.json` holds what the bridge needs to go back to KiCad: the origin, layer names, net id to KiCad net name, the pour nets and the `--keep` policy.
+
+## State: `.ws`
+
+```
+wend-state 1
+board PATH                    the .wb it routes
+iter N                        negotiation iterations so far
+best N                        fewest clashing nets seen
+since N                       iterations since `best` improved
+param KEY VALUE               router settings (seed, via_cost, wrong_dir, pres, …)
+hint LINE                     a hint that keeps applying when resumed
+net NAME STATUS [why…]        open, routed, failed, blocked, skipped, single
+wire NAME i,j,l ...           a routed wire, one grid cell per step
+locked NAME i,j,l ...         a wire an agent drew; never ripped up
+hist c:v ...                  negotiation history cost per cell (sparse)
+verdict ...                   the last verdict, for reading; `wend` recomputes it and never trusts it
+```
+
+A cell is `i,j,l`: column, row and layer index. Its centre is at `grid + (i·pitch, j·pitch)` in local coordinates. In two consecutive cells of a wire, either the i,j step by at most 1 on the same layer, or i,j stay put and the layer changes, which is a through via.
+
+## Routes: `.wr`
+
+These are in KiCad's coordinates, in nanometres:
+
+```
+wend-routes 1
+seg NET_ID LAYER X1 Y1 X2 Y2 WIDTH
+via NET_ID X Y DIAMETER DRILL
+```
+
+Straight and 45° runs are merged into single segments. Each segment lies inside the pieces the checker accepted, so it keeps the same clearances.
+
+## Metrics: `metrics.txt`
+
+```
+wend-metrics 1
+pitch P
+layer K NAME
+net ID NAME class C len NM vias N width W L0:NM L1:NM ... status S
+couple A B layer K length NM gap NM        two nets running side by side
+pair P N skew NM                           differential pair length difference
+group NAME target NM min NM max NM ok|out-of-tolerance   length-matching result (in report.txt)
+total length NM vias N routed R of T
+```
+
+`kicad_bridge.py spice` reads these to estimate each net's R, L and C, and the coupling between neighbours.
+
+## Hints
+
+The agent writes one hint per line. NET is a net name or `#id`. A point P is a cell `i,j,L` or `@x,y,L` in KiCad millimetres. L is a layer index or name. A box is `i0,j0 i1,j1`.
+
+```
+lock NET P P ...              draw a wire through corner points: 45° first, then straight;
+                              the same i,j on two layers is a via. It is checked against fixed
+                              copper, then kept and never ripped up
+through NET P ...             make NET pass these points, in order; the router fills the rest
+block L|* i0,j0 i1,j1         no new copper in the box
+avoid NET|* L|* i0,j0 i1,j1 COST   extra cost per cell (200–2000 is a useful range)
+prefer NET L PERCENT          layer cost for NET (50 cheaper, 300 dearer)
+vias NET PERCENT              via cost for NET
+first NET ...                 route these first, in this order
+skip NET                      leave NET unrouted (for a pour, or for later)
+unlock NET                    forget NET's locked wires
+rip NET                       reroute NET from scratch
+set KEY VALUE                 seed, via_cost, wrong_dir, pres, pres_growth, hist_step,
+                              iters, stall, noise_cost
+finish                        stop negotiating; legalise and keep what routes cleanly
+```
+
+`wend` refuses a line it can't use and keeps going. The next `ask.md` lists every refused line with its reason. `lock`, `rip`, `unlock` and `finish` act once. The other hints are stored in the state and keep applying.

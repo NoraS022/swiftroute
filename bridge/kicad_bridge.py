@@ -1,0 +1,944 @@
+#!/usr/bin/env python3
+"""KiCad <-> wend. Uses KiCad's own Python module (pcbnew), so run it with the Python that KiCad
+ships with or links against.
+
+    kicad_bridge.py export BOARD.kicad_pcb OUT.wb [options]     board -> wend board file
+    kicad_bridge.py import BOARD.kicad_pcb ROUTES.wr OUT.kicad_pcb [--map OUT.wb.json]
+    kicad_bridge.py drc BOARD.kicad_pcb [--json FILE]          KiCad's own DRC, summarised
+    kicad_bridge.py spice METRICS.txt OUT.lib --board BOARD.kicad_pcb [--map OUT.wb.json]
+    kicad_bridge.py spice-eval CAND_DIR... --board BOARD.kicad_pcb [--map OUT.wb.json]
+
+Export options:
+    --pitch MM           grid pitch (default: half of the smallest width + clearance)
+    --keep pours|all|none  which existing tracks and vias stay (default pours: those of nets that
+                         wend doesn't route); `all` keeps every track and routes what is missing
+    --route-planes       allow tracks on plane layers (inner layers a single pour covers)
+    --thermal pth|all|none  keep other nets out of the room the thermal spokes of poured pads need:
+                         through-hole pads only (default), all pads (costly on dense boards), none
+    --pour NET           treat NET as connected by a pour (repeatable); nets with zones already are
+    --route NET          route NET even though it has a zone (repeatable)
+    --priority CLASS=N   routing priority of a net class (higher first)
+    --noisy CLASS, --quiet CLASS   keep quiet nets away from noisy ones
+    --current NET=AMPS   widen NET's tracks for this current (IPC-2221, 10 °C rise)
+    --match NAME=NET,NET,...[:TOL_MM]   length-match these nets
+    --pair P,N           a differential pair (pairs named X_P/X_N or X+/X- are found by themselves)
+
+All lengths in the .wb file are integer nanometres from the board's corner; see docs/FORMATS.md.
+"""
+
+import argparse
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+
+import pcbnew
+
+NM = 1_000_000  # per mm
+DRILL = 1 << 29
+VIA = 1 << 30
+
+
+# ---------------------------------------------------------------- helpers
+
+
+def copper_layers(board):
+    return list(board.GetEnabledLayers().CuStack())
+
+
+def layer_bits(board, layers, item_is_on):
+    bits = 0
+    for k, lid in enumerate(layers):
+        if item_is_on(lid):
+            bits |= 1 << k
+    return bits
+
+
+def safe_name(name):
+    s = re.sub(r"\s+", "_", name) or "_"
+    return "_" + s if s.startswith("#") else s
+
+
+def stackup(path):
+    """(copper thicknesses by layer name, dielectric list) from the board file's text."""
+    text = open(path, encoding="utf-8").read()
+    m = re.search(r"\(stackup(.*?)\n\t\t\)", text, re.S)
+    copper, diel = {}, []
+    if not m:
+        return copper, diel
+    for lm in re.finditer(r'\(layer "([^"]+)"(.*?)\n\t\t\t\)', m.group(1), re.S):
+        name, body = lm.group(1), lm.group(2)
+        t = re.search(r"\(thickness ([0-9.]+)", body)
+        e = re.search(r"\(epsilon_r ([0-9.]+)", body)
+        typ = re.search(r'\(type "([^"]+)"', body)
+        if typ and typ.group(1) == "copper":
+            copper[name] = float(t.group(1)) if t else 0.035
+        elif typ and typ.group(1) in ("core", "prepreg"):
+            diel.append((name, float(t.group(1)) if t else 0.2, float(e.group(1)) if e else 4.4))
+    return copper, diel
+
+
+def ipc2221_width_mm(amps, copper_mm, external=True, rise_c=10.0):
+    """IPC-2221: I = k·ΔT^0.44·A^0.725, A in mil². Returns the width in mm."""
+    k = 0.048 if external else 0.024
+    area_mil2 = (amps / (k * rise_c ** 0.44)) ** (1 / 0.725)
+    thick_mil = copper_mm / 0.0254
+    return area_mil2 / thick_mil * 0.0254
+
+
+class Out:
+    def __init__(self):
+        self.lines = []
+
+    def add(self, *words):
+        self.lines.append(" ".join(str(w) for w in words))
+
+
+# ---------------------------------------------------------------- export
+
+
+def seg_items(x1, y1, x2, y2, r, step):
+    """Items covering a straight track: one exact item along an axis, else small boxes."""
+    if x1 == x2 or y1 == y2:
+        lx, hx, ly, hy = min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2)
+        return [((lx + hx) // 2, (ly + hy) // 2, (hx - lx + 1) // 2, (hy - ly + 1) // 2, r)]
+    n = max(1, int(math.ceil(math.hypot(x2 - x1, y2 - y1) / step)))
+    out = []
+    for k in range(n):
+        ax, ay = x1 + (x2 - x1) * k / n, y1 + (y2 - y1) * k / n
+        bx, by = x1 + (x2 - x1) * (k + 1) / n, y1 + (y2 - y1) * (k + 1) / n
+        lx, hx, ly, hy = math.floor(min(ax, bx)), math.ceil(max(ax, bx)), math.floor(min(ay, by)), math.ceil(max(ay, by))
+        out.append(((lx + hx) // 2, (ly + hy) // 2, (hx - lx + 1) // 2, (hy - ly + 1) // 2, r))
+    return out
+
+
+def pad_shape(pad, layer):
+    """(hw, hh, r) of a pad on a layer, as a rounded rectangle that contains it."""
+    shape = pad.GetShape(layer)
+    sx, sy = pad.GetSize(layer).x, pad.GetSize(layer).y
+    deg = pad.GetOrientation().AsDegrees() % 180
+    if abs(deg - 90) < 0.01:
+        sx, sy = sy, sx
+    elif abs(deg) > 0.01 and abs(deg - 180) > 0.01:
+        bb = pad.GetBoundingBox()
+        return (bb.GetWidth() + 1) // 2, (bb.GetHeight() + 1) // 2, 0
+    if shape == pcbnew.PAD_SHAPE_CIRCLE:
+        return 0, 0, (sx + 1) // 2
+    if shape == pcbnew.PAD_SHAPE_OVAL:
+        if sx >= sy:
+            return (sx - sy + 1) // 2, 0, (sy + 1) // 2
+        return 0, (sy - sx + 1) // 2, (sx + 1) // 2
+    if shape == pcbnew.PAD_SHAPE_ROUNDRECT:
+        rr = pad.GetRoundRectCornerRadius(layer)
+        return (sx + 1) // 2 - rr, (sy + 1) // 2 - rr, rr
+    if shape in (pcbnew.PAD_SHAPE_RECTANGLE, pcbnew.PAD_SHAPE_CHAMFERED_RECT):
+        return (sx + 1) // 2, (sy + 1) // 2, 0
+    bb = pad.GetBoundingBox()
+    return (bb.GetWidth() + 1) // 2, (bb.GetHeight() + 1) // 2, 0
+
+
+def polygon_rects(poly, step):
+    """Rectangles (x0, y0, x1, y1) covering a SHAPE_POLY_SET, by rows of `step`."""
+    bb = poly.BBox()
+    x0, y0, x1, y1 = bb.GetX(), bb.GetY(), bb.GetRight(), bb.GetBottom()
+    area = poly.Area() if hasattr(poly, "Area") else None
+    if area is not None and area >= 0.98 * (x1 - x0) * (y1 - y0):
+        return [(x0, y0, x1, y1)]
+    rects = []
+    y = y0
+    while y < y1:
+        yb = min(y + step, y1)
+        run = None
+        x = x0
+        while x < x1:
+            xb = min(x + step, x1)
+            hit = any(poly.Contains(pcbnew.VECTOR2I(int(px), int(py)))
+                      for px in (x, xb, (x + xb) / 2) for py in (y, yb, (y + yb) / 2))
+            if hit and run is None:
+                run = x
+            if not hit and run is not None:
+                rects.append((run, y, x, yb))
+                run = None
+            x = xb
+        if run is not None:
+            rects.append((run, y, x1, yb))
+        y = yb
+    return rects
+
+
+class ProjectClass:
+    """A net class read from the .kicad_pro file, with the accessors of pcbnew.NETCLASS."""
+
+    def __init__(self, d):
+        self.d = d
+
+    def _nm(self, key, default):
+        v = self.d.get(key)
+        return int(round((v if v is not None else default) * NM))
+
+    def GetName(self):
+        return self.d["name"]
+
+    def GetTrackWidth(self):
+        return self._nm("track_width", 0.2)
+
+    def GetClearance(self):
+        return self._nm("clearance", 0.2)
+
+    def GetViaDiameter(self):
+        return self._nm("via_diameter", 0.6)
+
+    def GetViaDrill(self):
+        return self._nm("via_drill", 0.3)
+
+    def GetDiffPairGap(self):
+        return self._nm("diff_pair_gap", 0)
+
+
+def project_classes(board_path):
+    """Classes, patterns and explicit assignments from the project file beside the board."""
+    pro = os.path.splitext(board_path)[0] + ".kicad_pro"
+    if not os.path.exists(pro):
+        return {}, [], {}
+    ns = json.load(open(pro)).get("net_settings", {})
+    classes = {c["name"]: ProjectClass(c) for c in ns.get("classes", [])}
+    prio = {c["name"]: c.get("priority", 1 << 30) for c in ns.get("classes", [])}
+    patterns = [(p["pattern"], p["netclass"], prio.get(p["netclass"], 1 << 30)) for p in ns.get("netclass_patterns") or []]
+    return classes, patterns, ns.get("netclass_assignments") or {}
+
+
+def resolve_class(net, patterns, explicit):
+    import fnmatch
+    if net in explicit:
+        v = explicit[net]
+        return v[0] if isinstance(v, list) else v
+    hits = []
+    for pat, cls, prio in patterns:
+        rx = pat[1:-1] if len(pat) > 1 and pat.startswith("/") and pat.endswith("/") else None
+        if (rx and re.fullmatch(rx, net)) or (not rx and fnmatch.fnmatchcase(net, pat)):
+            hits.append((prio, cls))
+    return min(hits)[1] if hits else "Default"
+
+
+def choose_grid(pads, lx, ly, wmin, cmin, edge_clr, forced_mm):
+    """Pitch and phase that put the most pad centrelines on the grid. A pad's narrow side is what
+    matters: a pin of a fine-pitch row, narrow in y, wants its y on a grid row. Pitches range from
+    a quarter of the tightest track pitch (width + clearance) to all of it; ties go to the coarser
+    grid, which is faster."""
+    marks = []  # (axis, local coordinate)
+    for p in pads:
+        if p.GetNetCode() <= 0:
+            continue
+        pos = p.GetPosition()
+        bb = p.GetBoundingBox()
+        if bb.GetHeight() < bb.GetWidth():
+            marks.append((1, ly(pos.y)))
+        elif bb.GetWidth() < bb.GetHeight():
+            marks.append((0, lx(pos.x)))
+        else:
+            marks.append((0, lx(pos.x)))
+            marks.append((1, ly(pos.y)))
+    tight = wmin + cmin
+    if forced_mm:
+        cands = [int(round(forced_mm * NM))]
+    else:
+        cands = sorted({c for c in range(25_000, tight + 1, 5_000)} | {tight // 2 // 1000 * 1000})
+        cands = [c for c in cands if c >= max(50_000, tight // 4)]
+    best = None
+    for pitch in cands:
+        pitch -= pitch % 2
+        phases = []
+        hits = 0
+        for axis in (0, 1):
+            count = {}
+            for a, v in marks:
+                if a == axis:
+                    k = (v % pitch) // 5_000
+                    count[k] = count.get(k, 0) + 1
+            if count:
+                k = max(count, key=count.get)
+                hits += count[k]
+                phases.append(k * 5_000)
+            else:
+                phases.append(0)
+        # Prefer more pads on the grid, then the coarser grid (fewer cells, faster).
+        score = (hits, pitch)
+        if best is None or score > best[0]:
+            best = (score, pitch, phases)
+    _, pitch, (px, py) = best
+    gx = edge_clr + (px - edge_clr) % pitch
+    gy = edge_clr + (py - edge_clr) % pitch
+    return pitch, gx, gy
+
+
+def clip_rects(rects, x0, y0, x1, y1):
+    """The parts of rectangles inside the box: keepouts beyond the board's box mean nothing, and
+    the board file has no negative coordinates."""
+    out = []
+    for (a, b, c, d) in rects:
+        a, b, c, d = max(a, x0), max(b, y0), min(c, x1), min(d, y1)
+        if a < c and b < d:
+            out.append((a, b, c, d))
+    return out
+
+
+def find_pairs(names):
+    pairs = []
+    for n in names:
+        for p, q in (("_P", "_N"), ("+", "-"), ("_DP", "_DN"), ("P", "N")):
+            if n.endswith(p) and n[: -len(p)] + q in names and len(n) > len(p):
+                pairs.append((n, n[: -len(p)] + q))
+                break
+    return pairs
+
+
+def export(args):
+    board = pcbnew.LoadBoard(args.board)
+    ds = board.GetDesignSettings()
+    layers = copper_layers(board)
+    names = [board.GetLayerName(l) for l in layers]
+    nl = len(layers)
+    all_copper = (1 << nl) - 1
+    edge = board.GetBoardEdgesBoundingBox()
+    ox, oy = edge.GetX(), edge.GetY()
+    W, H = edge.GetWidth(), edge.GetHeight()
+    edge_clr = max(ds.m_CopperEdgeClearance, 0)
+    hole_clr = max(ds.m_HoleToHoleMin, 0)
+    copper_t, _ = stackup(args.board)
+
+    def lx(x):
+        return x - ox
+
+    def ly(y):
+        return y - oy
+
+    # Nets and their classes: from the project file when there is one (KiCad keeps the classes and
+    # their patterns there), else from what the board knows.
+    kclasses, patterns, explicit = project_classes(args.board)
+    if not kclasses:
+        ns = ds.m_NetSettings
+        kclasses = {str(k): ns.GetNetclasses()[k] for k in ns.GetNetclasses().keys()}
+        kclasses.setdefault("Default", ns.GetDefaultNetclass())
+    pads = [p for fp in board.GetFootprints() for p in fp.Pads()]
+    pad_count = {}
+    for p in pads:
+        if p.GetNetCode() > 0:
+            pad_count[p.GetNetname()] = pad_count.get(p.GetNetname(), 0) + 1
+    zoned = set()
+    plane_layers = set()
+    board_area = W * H
+    for z in board.Zones():
+        if z.GetIsRuleArea() or z.GetNetCode() <= 0:
+            continue
+        zoned.add(z.GetNetname())
+        bb = z.GetBoundingBox()
+        for lid in z.GetLayerSet().CuStack():
+            k = layers.index(lid) if lid in layers else -1
+            if 0 < k < nl - 1 and bb.GetWidth() * bb.GetHeight() >= 0.6 * board_area:
+                plane_layers.add(k)
+    if args.route_planes:
+        plane_layers = set()
+    pours = (zoned | set(args.pour)) - set(args.route)
+
+    net_names = sorted(pad_count)
+    ids = {n: k + 1 for k, n in enumerate(net_names)}
+    mapping = {"origin": [ox, oy], "layers": names, "nets": {str(ids[n]): n for n in net_names},
+               "board": os.path.abspath(args.board), "keep": args.keep, "pours": sorted(pours)}
+
+    # Classes: one per KiCad class in use, plus widened copies for --current.
+    currents = {}
+    for c in args.current:
+        n, a = c.split("=")
+        currents[n] = float(a)
+    prio = {}
+    for c in args.priority:
+        n, v = c.split("=")
+        prio[n] = int(v)
+    used = {}
+    net_class = {}
+    for n in net_names:
+        cname = resolve_class(n, patterns, explicit) if patterns or explicit else (board.FindNet(n).GetNetClassName() or "Default")
+        cname = cname.split(",")[0]
+        if cname not in kclasses:
+            cname = "Default"
+        if n in currents:
+            outer_t = copper_t.get(names[0], 0.035)
+            need = ipc2221_width_mm(currents[n], outer_t, True) * NM
+            base = kclasses[cname]
+            key = f"{cname}_I{currents[n]:g}A"
+            used[key] = (base, max(base.GetTrackWidth(), int(math.ceil(need / 1000) * 1000)), cname)
+            net_class[n] = key
+        else:
+            used.setdefault(cname, (kclasses[cname], kclasses[cname].GetTrackWidth(), cname))
+            net_class[n] = cname
+
+    widths = [w for (_, w, _) in used.values()]
+    clrs = [c.GetClearance() for (c, _, _) in used.values()]
+    pitch, gx, gy = choose_grid(pads, lx, ly, min(widths), min(clrs), edge_clr, args.pitch)
+
+    o = Out()
+    o.add("wend-board 1")
+    o.add(f"# from {os.path.basename(args.board)}; pours: {' '.join(sorted(pours)) or '-'}")
+    o.add("origin", ox, oy)
+    o.add("area", edge_clr, edge_clr, W - edge_clr, H - edge_clr)
+    o.add("pitch", pitch)
+    o.add("grid", gx, gy)
+    o.add("hole_clearance", hole_clr)
+    for k, name in enumerate(names):
+        d = "h" if k % 2 == 0 else "v"
+        o.add("layer", name, d, *(["plane"] if k in plane_layers else []))
+    noisy, quiet = set(args.noisy), set(args.quiet)
+    for key, (c, width, base) in used.items():
+        words = ["class", safe_name(key), "width", width, "clearance", c.GetClearance(),
+                 "via", c.GetViaDiameter(), c.GetViaDrill()]
+        if c.GetDiffPairGap() > 0:
+            words += ["gap", c.GetDiffPairGap()]
+        words += ["priority", prio.get(base, prio.get(key, 0))]
+        if base in noisy or key in noisy:
+            words.append("noisy")
+        if base in quiet or key in quiet:
+            words.append("quiet")
+        o.add(*words)
+    for n in net_names:
+        o.add("net", ids[n], safe_name(n), safe_name(net_class[n]), *(["pour"] if n in pours else []))
+    # Which layers each poured net has a zone on: a pad of it on none of them needs a via down.
+    zone_layers = {}
+    for z in board.Zones():
+        if z.GetIsRuleArea() or z.GetNetCode() <= 0 or z.GetNetname() not in pours or z.GetNetname() not in ids:
+            continue
+        for lid in z.GetLayerSet().CuStack():
+            if lid in layers:
+                zone_layers.setdefault(z.GetNetname(), set()).add(names[layers.index(lid)])
+    for n in sorted(zone_layers):
+        for ln in sorted(zone_layers[n]):
+            o.add("zone", safe_name(n), ln)
+    pairs = [tuple(p.split(",")) for p in args.pair] or find_pairs(set(net_names))
+    for p, q in pairs:
+        if p in ids and q in ids:
+            o.add("pair", safe_name(p), safe_name(q))
+    for m in args.match:
+        name, rest = m.split("=")
+        tol = 0.5
+        if ":" in rest:
+            rest, t = rest.split(":")
+            tol = float(t)
+        members = [safe_name(n) for n in rest.split(",") if n in ids]
+        o.add("group", name, 0, int(tol * NM), *members)
+
+    # Which existing tracks stay.
+    def kept(net):
+        if args.keep == "all":
+            return True
+        if args.keep == "none":
+            return False
+        return net in pours or pad_count.get(net, 0) < 2
+
+    # Islands: with --keep all, pads joined by kept copper are one terminal.
+    island_of = {}
+    if args.keep == "all":
+        conn = board.GetConnectivity()
+        for p in pads:
+            if p.GetNetCode() > 0:
+                island_of.setdefault(id(p), None)
+        clusters = {}
+        for p in pads:
+            if p.GetNetCode() <= 0:
+                continue
+            items = conn.GetConnectedItems(p)
+            key = min([p.m_Uuid.AsString()] + [i.m_Uuid.AsString() for i in items])
+            clusters.setdefault(key, len(clusters) + 1)
+            island_of[id(p)] = clusters[key]
+
+    # Pads.
+    for p in pads:
+        net = p.GetNetname() if p.GetNetCode() > 0 else ""
+        pos = p.GetPosition()
+        bits = layer_bits(board, layers, p.IsOnLayer)
+        if bits:
+            first = next(lid for lid in layers if p.IsOnLayer(lid))
+            hw, hh, r = pad_shape(p, first)
+            clr = kclasses[net_class[net].split("_I")[0]].GetClearance() if net in net_class else ds.m_MinClearance
+            lc = p.GetLocalClearance()
+            if lc:
+                clr = max(clr, lc)
+            if net in ids:
+                # A poured net's pads are terminals too: wend skips the net if every pad is on one
+                # of its zone layers, and otherwise fans the others out to the zone with vias.
+                tag = "pad"
+                extra = [island_of[id(p)]] if island_of.get(id(p)) else []
+                o.add(tag, ids[net], bits, lx(pos.x), ly(pos.y), hw, hh, r, clr, *extra)
+            else:
+                # A pad on no net: copper that every net keeps clear of.
+                o.add("item", 0, bits, lx(pos.x), ly(pos.y), hw, hh, r, clr)
+        if p.GetDrillSizeX() > 0:
+            dr = (max(p.GetDrillSizeX(), p.GetDrillSizeY()) + 1) // 2
+            o.add("hole", lx(pos.x), ly(pos.y), dr)
+            if p.GetAttribute() == pcbnew.PAD_ATTRIB_NPTH:
+                o.add("item", 0, all_copper, lx(pos.x), ly(pos.y), 0, 0, dr, ds.m_HoleClearance)
+
+    # Copper graphics: shapes in footprints (net ties, antennas) and on the board itself. A net tie's
+    # bridge touches pads of two nets; each piece of it takes the net of the pad it lies on, and the
+    # rest is copper that no net may come near (net 0).
+    step_g = max(pitch // 2, 50_000)
+    shapes = [(fp, g) for fp in board.GetFootprints() for g in fp.GraphicalItems()]
+    shapes += [(None, d) for d in board.GetDrawings()]
+    for fp, g in shapes:
+        lid = g.GetLayer()
+        if lid not in layers or not hasattr(g, "TransformShapeToPolygon"):
+            continue
+        poly = pcbnew.SHAPE_POLY_SET()
+        g.TransformShapeToPolygon(poly, lid, 0, 5000, pcbnew.ERROR_OUTSIDE)
+        if poly.OutlineCount() == 0:
+            continue
+        bit = 1 << layers.index(lid)
+        own = g.GetNetname() if hasattr(g, "GetNetCode") and g.GetNetCode() > 0 else ""
+        tie_pads = [p for p in fp.Pads() if p.IsOnLayer(lid)] if fp is not None and fp.IsNetTie() else []
+        for (x0, y0, x1, y1) in polygon_rects(poly, step_g):
+            cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+            net = own
+            if tie_pads:
+                # The nearer pad's net: the bridge is split between the two nets it ties.
+                near = min(tie_pads, key=lambda p: (p.GetPosition().x - cx) ** 2 + (p.GetPosition().y - cy) ** 2)
+                net = near.GetNetname()
+            nid = ids.get(net, 0)
+            clr = kclasses[net_class[net].split("_I")[0]].GetClearance() if net in net_class else ds.m_MinClearance
+            o.add("item", nid, bit, lx(cx), ly(cy), (x1 - x0 + 1) // 2, (y1 - y0 + 1) // 2, 0, clr)
+
+    # Thermal reliefs: a pad of a poured net connects to its zone through spokes, which need room.
+    # Reserve a ring of the pad's own net around it, as wide as the zone's thermal gap plus a spoke,
+    # on each layer where the net has a zone; other nets then keep their clearance from the ring.
+    if args.thermal != "none":
+        zone_of = {}
+        for z in board.Zones():
+            if z.GetIsRuleArea() or z.GetNetCode() <= 0 or z.GetNetname() not in pours:
+                continue
+            for lid in z.GetLayerSet().CuStack():
+                if lid in layers:
+                    zone_of.setdefault((z.GetNetname(), layers.index(lid)), z)
+        rings = 0
+        for p in pads:
+            net = p.GetNetname() if p.GetNetCode() > 0 else ""
+            if net not in pours or (args.thermal == "pth" and p.GetAttribute() != pcbnew.PAD_ATTRIB_PTH):
+                continue
+            for k, lid in enumerate(layers):
+                z = zone_of.get((net, k))
+                if z is None or not p.IsOnLayer(lid) or k in plane_layers:
+                    continue
+                if z.GetPadConnection() == pcbnew.ZONE_CONNECTION_FULL:
+                    continue
+                grow = z.GetThermalReliefGap() + z.GetThermalReliefSpokeWidth()
+                hw, hh, r = pad_shape(p, lid)
+                pos = p.GetPosition()
+                o.add("item", ids[net], 1 << k, lx(pos.x), ly(pos.y), hw, hh, r + grow, ds.m_MinClearance)
+                rings += 1
+        mapping["thermal_rings"] = rings
+
+    # Kept tracks and vias.
+    step = max(pitch, 100_000)
+    for t in board.GetTracks():
+        net = t.GetNetname()
+        if not kept(net):
+            continue
+        nid = ids.get(net, 0)
+        clr = kclasses[net_class[net].split("_I")[0]].GetClearance() if net in net_class else ds.m_MinClearance
+        tag = "pad" if (args.keep == "all" and nid and net not in pours) else "item"
+        if t.GetClass() == "PCB_VIA":
+            pos = t.GetPosition()
+            bits = layer_bits(board, layers, t.IsOnLayer)
+            r = (t.GetWidth(layers[0]) + 1) // 2 if hasattr(t, "GetWidth") else 300_000
+            isl = []
+            o.add(tag, nid, bits | VIA, lx(pos.x), ly(pos.y), 0, 0, r, clr, *isl)
+            o.add("hole", lx(pos.x), ly(pos.y), (t.GetDrillValue() + 1) // 2)
+            continue
+        k = layers.index(t.GetLayer()) if t.GetLayer() in layers else -1
+        if k < 0:
+            continue
+        r = (t.GetWidth() + 1) // 2
+        s, e = t.GetStart(), t.GetEnd()
+        pts = [(s.x, s.y), (e.x, e.y)]
+        if t.GetClass() == "PCB_ARC":
+            m = t.GetMid()
+            pts = [(s.x, s.y), (m.x, m.y), (e.x, e.y)]
+        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+            for (x, y, hw, hh, rr) in seg_items(lx(ax), ly(ay), lx(bx), ly(by), r, step):
+                o.add(tag if not (tag == "pad" and nid == 0) else "item", nid, 1 << k, x, y, hw, hh, rr, clr)
+
+    # Rule areas.
+    for z in board.Zones():
+        if not z.GetIsRuleArea():
+            continue
+        bits = layer_bits(board, layers, lambda lid: lid in list(z.GetLayerSet().CuStack()))
+        if not z.GetDoNotAllowTracks():
+            bits = 0
+        novia = z.GetDoNotAllowVias()
+        if not bits and not novia:
+            continue
+        zb = z.Outline().BBox()
+        if z.Outline().Area() >= 0.999 * zb.GetWidth() * zb.GetHeight():
+            # A rectangle: its box is exact.
+            rects = [(zb.GetX(), zb.GetY(), zb.GetRight(), zb.GetBottom())]
+        else:
+            grown = pcbnew.SHAPE_POLY_SET(z.Outline())
+            grown.Inflate(step, pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, 16)  # see the edge keepout below
+            rects = polygon_rects(grown, step)
+        for (x0, y0, x1, y1) in clip_rects(rects, ox, oy, ox + W, oy + H):
+            o.add("keepout", bits, (lx(x0) + lx(x1)) // 2, (ly(y0) + ly(y1)) // 2,
+                  (x1 - x0 + 1) // 2, (y1 - y0 + 1) // 2, *(["novia"] if novia else []))
+
+    # A board that isn't a rectangle: keep out of what lies outside its outline.
+    outline = pcbnew.SHAPE_POLY_SET()
+    if board.GetBoardPolygonOutlines(outline, True) and outline.OutlineCount() > 0:
+        # Any outline that isn't its own bounding box (notches, a flex neck, rounded corners):
+        # even a small notch is a place the router must not go.
+        if outline.Area() < W * H - 1e6:
+            inv = pcbnew.SHAPE_POLY_SET()
+            inv.NewOutline()
+            for (x, y) in ((ox, oy), (ox + W, oy), (ox + W, oy + H), (ox, oy + H)):
+                inv.Append(x, y)
+            inv.BooleanSubtract(outline)
+            # Grown by one sampling step more than the clearance, so the sampled rectangles below
+            # cover every sliver of it (a missed sliver came within step/√2 of a sample).
+            inv.Inflate(edge_clr + step, pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, 16)
+            for (x0, y0, x1, y1) in clip_rects(polygon_rects(inv, step), ox, oy, ox + W, oy + H):
+                o.add("keepout", all_copper, (lx(x0) + lx(x1)) // 2, (ly(y0) + ly(y1)) // 2,
+                      (x1 - x0 + 1) // 2, (y1 - y0 + 1) // 2, "novia")
+
+    with open(args.out, "w") as f:
+        f.write("\n".join(o.lines) + "\n")
+    with open(args.out + ".json", "w") as f:
+        json.dump(mapping, f, indent=1)
+    routed = [n for n in net_names if n not in pours and pad_count[n] >= 2]
+    print(f"wrote {args.out}: {len(net_names)} nets ({len(routed)} to route, {len(pours)} poured), "
+          f"{nl} layers{' (planes: ' + ', '.join(names[k] for k in sorted(plane_layers)) + ')' if plane_layers else ''}, "
+          f"pitch {pitch / NM:.3f} mm, grid {W // pitch + 1}×{H // pitch + 1}")
+
+
+# ---------------------------------------------------------------- import
+
+
+def load_map(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def import_routes(args):
+    mp = load_map(args.map or (args.board_wb + ".json" if args.board_wb else None))
+    board = pcbnew.LoadBoard(args.board)
+    names = {board.GetLayerName(l): l for l in copper_layers(board)}
+    pours = set(mp.get("pours", []))
+    keep = mp.get("keep", "pours")
+    pad_count = {}
+    for fp in board.GetFootprints():
+        for p in fp.Pads():
+            if p.GetNetCode() > 0:
+                pad_count[p.GetNetname()] = pad_count.get(p.GetNetname(), 0) + 1
+    # Strip what export stripped.
+    removed = 0
+    if keep != "all":
+        for t in list(board.GetTracks()):
+            n = t.GetNetname()
+            if keep == "none" or (n not in pours and pad_count.get(n, 0) >= 2):
+                board.Delete(t)
+                removed += 1
+    nets = mp["nets"]
+    segs = vias = 0
+    for line in open(args.routes):
+        w = line.split()
+        if not w or w[0] not in ("seg", "via"):
+            continue
+        net = board.FindNet(nets[w[1]])
+        if w[0] == "seg":
+            t = pcbnew.PCB_TRACK(board)
+            t.SetStart(pcbnew.VECTOR2I(int(w[3]), int(w[4])))
+            t.SetEnd(pcbnew.VECTOR2I(int(w[5]), int(w[6])))
+            t.SetWidth(int(w[7]))
+            t.SetLayer(names[w[2]])
+            t.SetNet(net)
+            t.thisown = 0  # the board owns it now; else Python frees it under the board
+            board.Add(t)
+            segs += 1
+        else:
+            v = pcbnew.PCB_VIA(board)
+            v.SetPosition(pcbnew.VECTOR2I(int(w[2]), int(w[3])))
+            v.SetViaType(pcbnew.VIATYPE_THROUGH)
+            v.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
+            try:
+                v.SetWidth(int(w[4]))
+            except TypeError:
+                v.SetWidth(pcbnew.F_Cu, int(w[4]))
+            v.SetDrill(int(w[5]))
+            v.SetNet(net)
+            v.thisown = 0  # the board owns it now; else Python frees it under the board
+            board.Add(v)
+            vias += 1
+    if not args.no_fill:
+        board.BuildConnectivity()
+        filler = pcbnew.ZONE_FILLER(board)
+        filler.Fill(board.Zones())
+        print("zones refilled", flush=True)
+    board.Save(args.out)
+    print(f"wrote {args.out}: removed {removed} old tracks/vias, added {segs} segments and {vias} vias"
+          f"{'' if args.no_fill else ', zones refilled'}")
+    # pcbnew can crash while Python frees removed items at exit; the file is saved, so leave now.
+    sys.stdout.flush()
+    os._exit(0)
+
+
+# ---------------------------------------------------------------- DRC
+
+
+def drc(args):
+    out = args.json or os.path.splitext(args.board)[0] + ".drc.json"
+    subprocess.run(["kicad-cli", "pcb", "drc", "--format", "json", "--severity-all", "--units", "mm",
+                    "-o", out, args.board], check=False, capture_output=True)
+    rep = json.load(open(out))
+    kinds = {}
+    for v in rep.get("violations", []):
+        key = (v.get("severity"), v.get("type"))
+        kinds[key] = kinds.get(key, 0) + 1
+    print(f"KiCad DRC of {os.path.basename(args.board)}: {len(rep.get('violations', []))} violations, "
+          f"{len(rep.get('unconnected_items', []))} unconnected")
+    for (sev, typ), n in sorted(kinds.items(), key=lambda kv: -kv[1]):
+        print(f"  {n:5d}  {sev:8s} {typ}")
+    print(f"(full report: {out})")
+
+
+# ---------------------------------------------------------------- SPICE
+
+C0 = 299_792_458.0
+RHO_CU = 1.72e-8
+
+
+def microstrip(w, h, t, er):
+    """Hammerstad–Jensen microstrip, with Wheeler's thickness correction: (Z0, εeff)."""
+    if t > 0 and w > 0:
+        w = w + t / math.pi * math.log(4 * math.e / math.sqrt((t / h) ** 2 + (t / (w * math.pi + 1.1 * t * math.pi)) ** 2))
+    u = w / h
+    a = 1 + math.log((u ** 4 + (u / 52) ** 2) / (u ** 4 + 0.432)) / 49 + math.log(1 + (u / 18.1) ** 3) / 18.7
+    b = 0.564 * ((er - 0.9) / (er + 3)) ** 0.053
+    eeff = (er + 1) / 2 + (er - 1) / 2 * (1 + 10 / u) ** (-a * b)
+    f = 6 + (2 * math.pi - 6) * math.exp(-((30.666 / u) ** 0.7528))
+    z0 = 60 / math.sqrt(eeff) * math.log(f / u + math.sqrt(1 + (2 / u) ** 2))
+    return z0, eeff
+
+
+def stripline(w, b, t, er):
+    """Symmetric stripline (Cohn/IPC form) between planes `b` apart: (Z0, εeff = εr)."""
+    z0 = 60 / math.sqrt(er) * math.log(4 * b / (0.67 * math.pi * (0.8 * w + t)))
+    return max(z0, 5.0), er
+
+
+def read_metrics(path):
+    nets, couples, pitch, layers = {}, [], 0, {}
+    for line in open(path):
+        w = line.split()
+        if not w:
+            continue
+        if w[0] == "pitch":
+            pitch = int(w[1])
+        elif w[0] == "layer":
+            layers[int(w[1])] = w[2]
+        elif w[0] == "net":
+            d = {"id": w[1], "name": w[2], "class": w[4], "len": int(w[6]), "vias": int(w[8]), "width": int(w[10]),
+                 "per_layer": {}, "status": w[-1]}
+            for tok in w[11:-2]:
+                if tok.startswith("L") and ":" in tok:
+                    k, v = tok[1:].split(":")
+                    d["per_layer"][int(k)] = int(v)
+            nets[w[2]] = d
+        elif w[0] == "couple":
+            couples.append({"a": w[1], "b": w[2], "layer": int(w[4]), "len": int(w[6]), "gap": int(w[8])})
+    return nets, couples, pitch, layers
+
+
+def layer_models(board_path, names):
+    """Per copper layer: (height to nearest plane in m, εr, copper thickness in m, outer?)."""
+    copper, diel = stackup(board_path)
+    out = {}
+    order = names
+    for k, name in enumerate(order):
+        t = copper.get(name, 0.035) * 1e-3
+        if diel:
+            if k == 0:
+                h, er = diel[0][1], diel[0][2]
+            elif k == len(order) - 1:
+                h, er = diel[-1][1], diel[-1][2]
+            else:
+                h = min(diel[k - 1][1], diel[min(k, len(diel) - 1)][1])
+                er = diel[k - 1][2]
+        else:
+            h, er = 0.2, 4.4
+        out[k] = (h * 1e-3, er, t, k == 0 or k == len(order) - 1)
+    return out
+
+
+def net_rlc(net, models, freq_skin=None):
+    """Total R (Ω), L (H), C (F) of a net's track, from its length per layer."""
+    R = L = C = 0.0
+    w = net["width"] * 1e-9
+    for k, nm in net["per_layer"].items():
+        if nm == 0:
+            continue
+        h, er, t, outer = models[k]
+        length = nm * 1e-9
+        if outer:
+            z0, eeff = microstrip(w, h, t, er)
+        else:
+            z0, eeff = stripline(w, 2 * h + t, t, er)
+        R += RHO_CU * length / (w * t)
+        L += z0 * math.sqrt(eeff) / C0 * length
+        C += math.sqrt(eeff) / (z0 * C0) * length
+    # Vias: about 0.6 nH and 0.3 pF each for a 1.6 mm board (Johnson's estimates).
+    L += net["vias"] * 0.6e-9
+    C += net["vias"] * 0.3e-12
+    return R, L, C
+
+
+def spice_name(s):
+    return re.sub(r"[^A-Za-z0-9_]", "_", s)
+
+
+def write_lib(metrics, out, board_path, mp):
+    nets, couples, pitch, layers = read_metrics(metrics)
+    names = mp["layers"]
+    models = layer_models(board_path, names)
+    lines = [f"* wend parasitics from {metrics}", "* Estimates: closed-form R, L, C per net (3-section ladder),",
+             "* via L/C, and coupling between nets that run near each other. Not a field solver.", ""]
+    rlc = {}
+    for name, n in nets.items():
+        if n["len"] == 0 and n["vias"] == 0:
+            continue
+        R, L, C = net_rlc(n, models)
+        rlc[name] = (R, L, C)
+        s = spice_name(name)
+        lines.append(f".subckt NET_{s} a b")
+        lines.append(f"* {name}: {n['len'] / 1e6:.2f} mm, {n['vias']} vias, R {R * 1e3:.2f} mΩ, L {L * 1e9:.2f} nH, C {C * 1e12:.3f} pF")
+        nodes = ["a", "n1", "n2", "b"]
+        for k in range(3):
+            lines.append(f"R{k} {nodes[k]} m{k} {R / 3:.6g}")
+            lines.append(f"L{k} m{k} {nodes[k + 1]} {L / 3:.6g}")
+            lines.append(f"C{k} {nodes[k + 1]} 0 {C / 3:.6g}")
+        lines.append(f"C_in a 0 {C / 6:.6g}")
+        lines.append(".ends\n")
+    # Coupling: per pair, a mutual capacitance and a coupling coefficient over the shared length.
+    lines.append("* Couplings: kc ≈ 1/(1 + (s/h)²) (Johnson & Graham), scaled by shared/total length.")
+    pairs = {}
+    for c in couples:
+        key = (c["a"], c["b"])
+        p = pairs.setdefault(key, {"len": 0, "gap": c["gap"], "layer": c["layer"]})
+        p["len"] += c["len"]
+        p["gap"] = min(p["gap"], c["gap"])
+    for (a, b), p in sorted(pairs.items(), key=lambda kv: -kv[1]["len"]):
+        if a not in rlc or b not in rlc:
+            continue
+        h = models[p["layer"]][0]
+        s = max(p["gap"] * 1e-9, 1e-5)
+        kc = 1 / (1 + (s / h) ** 2)
+        frac = min(1.0, p["len"] / max(1, min(nets[a]["len"], nets[b]["len"])))
+        k = kc * frac
+        cm = kc * (rlc[a][2] + rlc[b][2]) / 2 * frac
+        lines.append(f"* COUPLE {a} {b} len {p['len'] / 1e6:.2f} mm gap {s * 1e3:.3f} mm k {k:.4f} Cm {cm * 1e12:.4f} pF")
+    with open(out, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return nets, pairs, rlc
+
+
+def spice(args):
+    mp = load_map(args.map)
+    nets, pairs, rlc = write_lib(args.metrics, args.out, args.board, mp)
+    print(f"wrote {args.out}: {len(rlc)} nets, {len(pairs)} coupled pairs")
+
+
+def spice_eval(args):
+    """For each candidate: ngspice step responses through the worst coupled pairs and the longest
+    nets, so candidates can be ranked by delay and crosstalk."""
+    mp = load_map(args.map)
+    rows = []
+    for d in args.cands:
+        lib = os.path.join(d, "parasitics.lib")
+        nets, pairs, rlc = write_lib(os.path.join(d, "metrics.txt"), lib, args.board, mp)
+        worst = sorted(pairs.items(), key=lambda kv: -kv[1]["len"])[: args.top]
+        longest = sorted((n for n in rlc), key=lambda n: -nets[n]["len"])[: args.top]
+        deck = [f"* wend candidate {d}", f".include {os.path.abspath(lib)}", "Vs src 0 PULSE(0 3.3 1n 0.5n 0.5n 20n 40n)"]
+        meas = []
+        for k, n in enumerate(longest):
+            s = spice_name(n)
+            deck += [f"Rs{k} src a{k} 33", f"X{k} a{k} b{k} NET_{s}", f"Cl{k} b{k} 0 5p"]
+            meas.append(f".meas tran delay_{k} TRIG v(src) VAL=1.65 RISE=1 TARG v(b{k}) VAL=1.65 RISE=1")
+            meas.append(f".meas tran over_{k} MAX v(b{k})")
+        for k, ((a, b), p) in enumerate(worst):
+            sa, sb = spice_name(a), spice_name(b)
+            R, L, C = rlc[a]
+            h = layer_models(args.board, mp["layers"])[p["layer"]][0]
+            s = max(p["gap"] * 1e-9, 1e-5)
+            frac = min(1.0, p["len"] / max(1, min(nets[a]["len"], nets[b]["len"])))
+            kc = min(0.95, 1 / (1 + (s / h) ** 2) * frac)
+            cm = kc * (rlc[a][2] + rlc[b][2]) / 2
+            deck += [f"Rxa{k} src xa{k} 33", f"Lxa{k} xa{k} ya{k} {max(rlc[a][1], 1e-12):.6g}", f"Cxa{k} ya{k} 0 {rlc[a][2] + 5e-12:.6g}",
+                     f"Rxb{k} 0 xb{k} 33", f"Lxb{k} xb{k} yb{k} {max(rlc[b][1], 1e-12):.6g}", f"Cxb{k} yb{k} 0 {rlc[b][2] + 5e-12:.6g}",
+                     f"Kx{k} Lxa{k} Lxb{k} {kc:.4f}", f"Cm{k} ya{k} yb{k} {cm:.6g}"]
+            meas.append(f".meas tran xtalk_{k} MAX v(yb{k})")
+        deck += [".tran 0.01n 30n", ".control", "run"] + [m.replace(".meas", "meas") for m in meas] + [".endc", ".end"]
+        cir = os.path.join(d, "eval.cir")
+        open(cir, "w").write("\n".join(deck) + "\n")
+        r = subprocess.run(["ngspice", "-b", cir], capture_output=True, text=True)
+        vals = dict(re.findall(r"^(\w+)\s*=\s*([-0-9.eE+]+)", r.stdout, re.M))
+        delays = [float(vals[f"delay_{k}"]) for k in range(len(longest)) if f"delay_{k}" in vals]
+        xt = [float(vals[f"xtalk_{k}"]) for k in range(len(worst)) if f"xtalk_{k}" in vals]
+        rows.append((d, max(delays) * 1e9 if delays else float("nan"), max(xt) * 1e3 if xt else 0.0,
+                     ", ".join(f"{a}/{b}" for (a, b), _ in worst[:2])))
+    print("| candidate | worst delay of the longest nets (ns) | worst crosstalk (mV, 3.3 V step) | worst pairs |")
+    print("|---|---|---|---|")
+    for d, dl, xt, wp in rows:
+        print(f"| {d} | {dl:.3f} | {xt:.1f} | {wp} |")
+
+
+# ---------------------------------------------------------------- main
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    e = sub.add_parser("export")
+    e.add_argument("board")
+    e.add_argument("out")
+    e.add_argument("--pitch", type=float)
+    e.add_argument("--keep", choices=["pours", "all", "none"], default="pours")
+    e.add_argument("--route-planes", action="store_true")
+    e.add_argument("--thermal", choices=["pth", "all", "none"], default="pth")
+    e.add_argument("--pour", action="append", default=[])
+    e.add_argument("--route", action="append", default=[])
+    e.add_argument("--priority", action="append", default=[])
+    e.add_argument("--noisy", action="append", default=[])
+    e.add_argument("--quiet", action="append", default=[])
+    e.add_argument("--current", action="append", default=[])
+    e.add_argument("--match", action="append", default=[])
+    e.add_argument("--pair", action="append", default=[])
+    i = sub.add_parser("import")
+    i.add_argument("board")
+    i.add_argument("routes")
+    i.add_argument("out")
+    i.add_argument("--map")
+    i.add_argument("--board-wb", dest="board_wb")
+    i.add_argument("--no-fill", action="store_true")
+    d = sub.add_parser("drc")
+    d.add_argument("board")
+    d.add_argument("--json")
+    s = sub.add_parser("spice")
+    s.add_argument("metrics")
+    s.add_argument("out")
+    s.add_argument("--board", required=True)
+    s.add_argument("--map", required=True)
+    v = sub.add_parser("spice-eval")
+    v.add_argument("cands", nargs="+")
+    v.add_argument("--board", required=True)
+    v.add_argument("--map", required=True)
+    v.add_argument("--top", type=int, default=3)
+    a = ap.parse_args()
+    {"export": export, "import": import_routes, "drc": drc, "spice": spice, "spice-eval": spice_eval}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

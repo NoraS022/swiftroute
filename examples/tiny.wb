@@ -1,0 +1,36 @@
+wend-board 1
+# A 10 × 8 mm two-layer board: a differential pair, a three-pin net, a power net with a wide
+# track, a keepout with no vias in the middle, and a mounting hole. Small enough to route in a
+# moment; used as a quick test.
+origin 100000000 50000000
+area 300000 300000 9700000 7700000
+pitch 100000
+grid 350000 350000
+hole_clearance 250000
+layer F.Cu h
+layer B.Cu v
+class Default width 150000 clearance 150000 via 500000 250000 priority 1
+class USB width 200000 clearance 150000 via 500000 250000 gap 150000 priority 3
+class Power width 500000 clearance 200000 via 700000 350000 priority 2
+net 1 D_P USB
+net 2 D_N USB
+net 3 SIG Default
+net 4 VIN Power
+pair D_P D_N
+# Connector on the left (F.Cu), chip on the right (F.Cu).
+pad 1 1 1050000 3050000 300000 100000 0 150000
+pad 2 1 1050000 3550000 300000 100000 0 150000
+pad 1 1 8650000 3050000 250000 100000 0 150000
+pad 2 1 8650000 3550000 250000 100000 0 150000
+# SIG: three pins, one on the back.
+pad 3 1 1050000 1250000 300000 150000 0 150000
+pad 3 1 8650000 1250000 250000 150000 0 150000
+pad 3 2 5050000 6650000 0 0 300000 150000
+# VIN: two big pads.
+pad 4 1 1250000 6550000 400000 400000 0 200000
+pad 4 1 8350000 6550000 400000 400000 0 200000
+# A keepout in the middle of both layers, no vias in it.
+keepout 3 4850000 2250000 600000 700000 novia
+# A mounting hole (no copper of its own, but drilled).
+hole 5050000 4850000 400000
+item 0 3 5050000 4850000 0 0 400000 200000

@@ -1,0 +1,36 @@
+-- Setting a mark keeps "every mark is a proof of reach", for a root and for a touching link.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, length, true, ℕ, ◌≡◌, ◌≢◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other
+from Rattle.wend_check.specs use Reach, link, root, touch
+from Rattle.wend_check.types use Item
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, set
+from std.Path use refl, subst, sym, ◌∙◌
+
+-- Every item marked in `marks` is reached.
+abbrev pub Sound : List Item → List ℕ → List Bool → Type 0
+Sound items roots marks = (i : ℕ) → get_elem? marks i ≡ Some true → Reach items roots i
+
+-- Marking `j`, when `j` is reached, keeps the marks sound.
+pub mark-reached : (items : List Item) (roots : List ℕ) (marks : List Bool) (j : ℕ)
+    → Sound items roots marks → Reach items roots j → Sound items roots (set marks j true)
+mark-reached items roots marks j sound here i found = go (eqb i j) refl
+  where
+    go : (t : Bool) → eqb i j ≡ t → Reach items roots i
+    go true same = subst (λ x. Reach items roots x) (sym ((eqb-eq-true_iff i j).0 same)) here
+    go false apart =
+      sound i (sym (at_set_other marks j i true ((eqb-eq-false_iff i j).0 apart)) ∙ found)
+
+pub mark-root : (items : List Item) (roots : List ℕ) (marks : List Bool) (k r : ℕ)
+    → Sound items roots marks → get_elem? roots k ≡ Some r → Sound items roots (set marks r true)
+mark-root items roots marks k r sound hit = mark-reached items roots marks r sound (root k r hit)
+
+pub mark-link : (items : List Item) (roots : List ℕ) (marks : List Bool) (a b : ℕ) (ea eb : Item)
+    → Sound items roots marks → get_elem? marks a ≡ Some true
+    → get_elem? items a ≡ Some ea → get_elem? items b ≡ Some eb → touch ea eb ≡ true
+    → Sound items roots (set marks b true)
+mark-link items roots marks a b ea eb sound marked at_a at_b touching =
+  mark-reached items roots marks b sound (link a b ea eb (sound a marked) at_a at_b touching)

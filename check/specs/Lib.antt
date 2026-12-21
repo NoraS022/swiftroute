@@ -1,0 +1,126 @@
+-- What wend's verdicts mean. Read this file and `src/lib.rt`'s contracts; the rest is proof.
+--
+-- An item is a rounded rectangle (see src/lib.rt). `clean area fixed routed` holds when every
+-- routed item lies inside `area`, belongs to a net, and keeps its clearance from every fixed item
+-- and from every other routed item. `Clean` says the same with quantifiers.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, eqb, false, leb, length, ltb, not, true, ℕ,
+    ◌*◌, ◌+◌, ◌-◌, ◌&&◌, ◌||◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌^◌, ⊤
+from native.List use get_elem?
+from Rattle.wend_check.types use Area, Item
+
+-- ---- Numbers
+
+abbrev pub limit : ℕ
+limit = 2 ^ 30
+
+abbrev pub small : ℕ → Bool
+small v = ltb v limit
+
+abbrev pub bounded : Item → Bool
+bounded e = small e.x && small e.y && small e.hw && small e.hh && small e.r && small e.clr
+
+-- |a - b|; one of the two differences stops at 0.
+abbrev pub gap : ℕ → ℕ → ℕ
+gap a b = (a - b) + (b - a)
+
+abbrev pub larger : ℕ → ℕ → ℕ
+larger a b = cond (ltb a b) b a
+
+-- ---- Geometry of two items
+
+-- How far apart the two rectangles are along x and along y, before growing them.
+abbrev pub dx : Item → Item → ℕ
+dx e f = gap e.x f.x - (e.hw + f.hw)
+
+abbrev pub dy : Item → Item → ℕ
+dy e f = gap e.y f.y - (e.hh + f.hh)
+
+-- The two grown rectangles are at least the larger clearance apart.
+abbrev pub apart : Item → Item → Bool
+apart e f =
+    leb ((e.r + f.r + larger e.clr f.clr) * (e.r + f.r + larger e.clr f.clr))
+        (dx e f * dx e f + dy e f * dy e f)
+
+-- The two grown rectangles overlap or touch.
+abbrev pub meet : Item → Item → Bool
+meet e f = leb (dx e f * dx e f + dy e f * dy e f) ((e.r + f.r) * (e.r + f.r))
+
+-- ---- Layers
+
+abbrev pub copper : ℕ
+copper = 2 ^ 29 - 1
+
+abbrev pub drill : ℕ
+drill = 2 ^ 29
+
+abbrev pub shares : Item → Item → Bool
+shares e f = not (eqb (bit_and e.layers f.layers) 0)
+
+abbrev pub is_hole : Item → Bool
+is_hole e = not (eqb (bit_and e.layers drill) 0)
+
+-- ---- Clearance
+
+-- Items on no common layer never clash; two holes keep the hole clearance even on one net; other
+-- items of one net may touch; anything else must be bounded and apart.
+abbrev pub fine : Item → Item → Bool
+fine e f =
+    not (shares e f)
+    || (not (is_hole e && is_hole f) && eqb e.net f.net)
+    || (bounded e && bounded f && apart e f)
+
+abbrev pub fine_all : Item → List Item → Bool
+fine_all _ [] = true
+fine_all e (f ∷ fs) = fine e f && fine_all e fs
+
+-- Inside the area, and on a net (net 0 is for keepouts).
+abbrev pub placed : Area → Item → Bool
+placed area e =
+    not (eqb e.net 0) && bounded e && small area.x0 && small area.y0 && small area.x1 && small area.y1
+    && leb (area.x0 + (e.hw + e.r)) e.x && leb (e.x + (e.hw + e.r)) area.x1
+    && leb (area.y0 + (e.hh + e.r)) e.y && leb (e.y + (e.hh + e.r)) area.y1
+
+abbrev pub clean : Area → List Item → List Item → Bool
+clean _ _ [] = true
+clean area fixed (e ∷ rest) = placed area e && fine_all e fixed && fine_all e rest && clean area fixed rest
+
+-- The same, said with quantifiers: what a reviewer should check `clean` against.
+abbrev pub Clean : Area → List Item → List Item → Type 0
+Clean area fixed routed =
+    ((i : ℕ) (e : Item) → get_elem? routed i ≡ Some e → placed area e ≡ true)
+    × ((i j : ℕ) (e f : Item) → get_elem? routed i ≡ Some e → get_elem? fixed j ≡ Some f → fine e f ≡ true)
+    × ((i j : ℕ) (e f : Item) → i < j → get_elem? routed i ≡ Some e → get_elem? routed j ≡ Some f → fine e f ≡ true)
+
+-- ---- Connection
+
+-- One net, a common copper layer, and copper that meets.
+abbrev pub touch : Item → Item → Bool
+touch e f =
+    eqb e.net f.net && not (eqb (bit_and (bit_and e.layers f.layers) copper) 0)
+    && bounded e && bounded f && meet e f
+
+-- Item i is reached when a chain of touching items leads to it from a root.
+pub data Reach (items : List Item) (roots : List ℕ) : ℕ → Type 0 where
+  root : (k i : ℕ) → get_elem? roots k ≡ Some i → Reach items roots i
+  link : (a b : ℕ) (ea eb : Item) → Reach items roots a
+      → get_elem? items a ≡ Some ea → get_elem? items b ≡ Some eb → touch ea eb ≡ true
+      → Reach items roots b
+
+abbrev pub net_or : Option Item → ℕ
+net_or None = 0
+net_or (Some e) = e.net
+
+-- No root after the first names an item of `net`.
+abbrev pub other_nets : List Item → ℕ → List ℕ → Bool
+other_nets _ _ [] = true
+other_nets items net (s ∷ rest) =
+    not (ltb s (length items) && eqb (net_or (get_elem? items s)) net) && other_nets items net rest
+
+-- Every root names an item, and no two roots are of one net.
+abbrev pub lone : List Item → List ℕ → Bool
+lone _ [] = true
+lone items (r ∷ rest) =
+    ltb r (length items) && other_nets items (net_or (get_elem? items r)) rest && lone items rest

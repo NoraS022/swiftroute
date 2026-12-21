@@ -1,0 +1,729 @@
+//! wend: a small PCB router with no UI. It reads a board exported from KiCad, routes it on a grid,
+//! and writes text: a state to resume from, routes for KiCad, metrics, and when it is stuck an
+//! `ask.md` for an agent, who answers with hints and resumes it. Only routing that the verified
+//! checker (`//check:wend_check`) accepts is reported clean.
+//!
+//! Exit status: 0 done, every net routed and the verdict clean; 3 paused, read ask.md; 4 done but
+//! some nets are not routed (the rest is clean); 2 the checker refused the routing; 1 an error.
+
+mod ask;
+mod board;
+mod export;
+mod grid;
+mod hints;
+mod route;
+mod state;
+mod text;
+mod tune;
+mod verify;
+
+use hints::Hints;
+use route::{Params, Router};
+
+const HELP: &str = "wend: a small PCB router for agents, with a verified checker.
+
+  wend route BOARD.wb [--out DIR] [--hints FILE] [--pause stuck|always|never] [--set KEY=N]...
+  wend resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
+  wend candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
+  wend check STATE.ws              the verified verdict, recomputed
+  wend show STATE.ws [--layer L] [--box i0,j0 i1,j1] [--net NET]
+  wend export STATE.ws             routes for KiCad, to standard output
+  wend metrics STATE.ws            lengths, vias, couplings, to standard output
+
+Writes into DIR (default `out`): state.ws, routes.wr, metrics.txt, report.txt, and ask.md
+when it pauses. Exit 0 done; 3 paused (read DIR/ask.md, write hints, resume); 4 done with
+nets left unrouted; 2 the checker refused; 1 error.
+
+Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost.
+";
+
+const DONE: i32 = 0;
+const ERROR: i32 = 1;
+const REFUSED: i32 = 2;
+const PAUSED: i32 = 3;
+const PARTIAL: i32 = 4;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pause {
+    Stuck,
+    Always,
+    Never,
+}
+
+struct Options {
+    words: Vec<String>,
+    out: String,
+    hints: Option<String>,
+    pause: Pause,
+    sets: Vec<(String, u64)>,
+    tries: u32,
+    keep: usize,
+    layer: Option<String>,
+    boxed: Option<(String, String)>,
+    net: Option<String>,
+}
+
+fn options(args: &Vec<String>) -> Result<Options, String> {
+    let mut o = Options {
+        words: Vec::new(),
+        out: String::from("out"),
+        hints: None,
+        pause: Pause::Stuck,
+        sets: Vec::new(),
+        tries: 6,
+        keep: 3,
+        layer: None,
+        boxed: None,
+        net: None,
+    };
+    let mut k = 1;
+    while k < args.len() {
+        let a = args[k].as_bytes();
+        let next = |k: usize| -> Result<String, String> {
+            if k + 1 < args.len() { Ok(args[k + 1].clone()) } else { Err(format!("{} needs a value", args[k])) }
+        };
+        if text::is(a, "--out") {
+            o.out = next(k)?;
+            k += 2;
+        } else if text::is(a, "--hints") {
+            o.hints = Some(next(k)?);
+            k += 2;
+        } else if text::is(a, "--pause") {
+            let v = next(k)?;
+            o.pause = if text::same(&v, "always") {
+                Pause::Always
+            } else if text::same(&v, "never") {
+                Pause::Never
+            } else {
+                Pause::Stuck
+            };
+            k += 2;
+        } else if text::is(a, "--set") {
+            let v = next(k)?;
+            let b = v.as_bytes();
+            let mut eq = 0;
+            while eq < b.len() && b[eq] != b'=' {
+                eq += 1;
+            }
+            if eq == b.len() {
+                return Err(String::from("--set wants KEY=N"));
+            }
+            o.sets.push((text::string(&b[..eq]), text::nat(&b[eq + 1..])?));
+            check_sets(&o.sets)?;
+            k += 2;
+        } else if text::is(a, "--tries") {
+            o.tries = text::nat(next(k)?.as_bytes())? as u32;
+            k += 2;
+        } else if text::is(a, "--keep") {
+            o.keep = text::nat(next(k)?.as_bytes())? as usize;
+            k += 2;
+        } else if text::is(a, "--layer") {
+            o.layer = Some(next(k)?);
+            k += 2;
+        } else if text::is(a, "--net") {
+            o.net = Some(next(k)?);
+            k += 2;
+        } else if text::is(a, "--box") {
+            let a1 = next(k)?;
+            let a2 = next(k + 1)?;
+            o.boxed = Some((a1, a2));
+            k += 3;
+        } else {
+            o.words.push(args[k].clone());
+            k += 1;
+        }
+    }
+    Ok(o)
+}
+
+fn ends_with(s: &str, tail: &str) -> bool {
+    let a = s.as_bytes();
+    let b = tail.as_bytes();
+    a.len() >= b.len() && &a[a.len() - b.len()..] == b
+}
+
+fn path(dir: &str, name: &str) -> String {
+    format!("{}/{}", dir, name)
+}
+
+fn make_dir(dir: &str) -> Result<(), String> {
+    match std::fs::create_dir_all(dir) {
+        Ok(()) => Ok(()),
+        Err(_) => Err(format!("cannot create `{}`", dir)),
+    }
+}
+
+/// A fresh router from a board, with hints from a file applied.
+fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)>) -> Result<Router, String> {
+    let b = board::load(board_path)?;
+    let g = grid::Grid::new(&b);
+    let mut h = Hints::new();
+    if let Some(hp) = hints_path {
+        let bytes = text::read(hp)?;
+        hints::add(&mut h, &b, &g, &bytes, true);
+    }
+    let mut p = Params::default();
+    let mut all = Vec::new();
+    for (k, v) in &h.sets {
+        all.push((k.clone(), *v));
+    }
+    for (k, v) in sets {
+        all.push((k.clone(), *v));
+    }
+    apply_sets(&mut p, &all);
+    let mut r = Router::new(b, p, h);
+    state::apply_wire_hints(&mut r);
+    let mut n = 1;
+    while n < r.nets.len() {
+        if !r.nets[n].locked.is_empty() {
+            r.add_claims(n);
+        }
+        n += 1;
+    }
+    Ok(r)
+}
+
+/// The keys `--set` takes, as `apply_sets` reads them.
+const SET_KEYS: [&str; 11] = [
+    "seed", "via_cost", "wrong_dir", "pres", "pres_growth", "hist_step", "iters", "max_iters", "stall", "stall_limit", "noise_cost",
+];
+
+fn check_sets(sets: &Vec<(String, u64)>) -> Result<(), String> {
+    for (k, _) in sets {
+        let mut known = false;
+        for &name in &SET_KEYS {
+            if text::same(k, name) {
+                known = true;
+            }
+        }
+        if !known {
+            return Err(format!("--set: unknown setting `{}` (known: {})", k, SET_KEYS.join(" ")));
+        }
+    }
+    Ok(())
+}
+
+fn apply_sets(p: &mut Params, sets: &Vec<(String, u64)>) {
+    for (k, v) in sets {
+        let v = *v;
+        if text::same(k, "seed") {
+            p.seed = v;
+        } else if text::same(k, "via_cost") {
+            p.via_cost = v;
+        } else if text::same(k, "wrong_dir") {
+            p.wrong_dir = v;
+        } else if text::same(k, "pres") {
+            p.pres = v;
+        } else if text::same(k, "pres_growth") {
+            p.pres_growth = v;
+        } else if text::same(k, "hist_step") {
+            p.hist_step = v as u32;
+        } else if text::same(k, "iters") || text::same(k, "max_iters") {
+            p.max_iters = v as u32;
+        } else if text::same(k, "stall") || text::same(k, "stall_limit") {
+            p.stall_limit = v as u32;
+        } else if text::same(k, "noise_cost") {
+            p.noise_cost = v;
+        }
+    }
+}
+
+fn load(o: &Options) -> Result<Router, String> {
+    if o.words.len() < 2 {
+        return Err(String::from("missing the state file"));
+    }
+    let extra = match &o.hints {
+        Some(hp) => Some(text::read(hp)?),
+        None => None,
+    };
+    state::load(&o.words[1], extra.as_ref(), &o.sets)
+}
+
+struct Outcome {
+    code: i32,
+    verdict: verify::Verdict,
+    report: Vec<String>,
+}
+
+/// Negotiates, legalises, has the checker judge the result, and tunes lengths. Returns early with
+/// PAUSED when negotiation stalls and an agent should look.
+fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String) -> Outcome {
+    let order = r.order();
+    let budget = r.iter + r.p.max_iters;
+    let mut report = Vec::new();
+    if !r.hints.finish {
+        r.since_best = 0;
+        r.best = usize::MAX;
+        loop {
+            if r.iter >= budget {
+                break;
+            }
+            let bad = r.iterate(&order);
+            if bad.is_empty() {
+                break;
+            }
+            if r.since_best >= r.p.stall_limit {
+                if pause != Pause::Never {
+                    *problems = bad;
+                    *why = format!(
+                        "negotiation stalled: {} nets still clash after {} iterations without progress",
+                        problems.len(),
+                        r.p.stall_limit
+                    );
+                    return Outcome { code: PAUSED, verdict: r.verdict(), report };
+                }
+                break;
+            }
+        }
+    }
+    let mut cut = r.legalize(&order);
+    report.append(&mut cut);
+    let mut groups = r.match_lengths();
+    report.append(&mut groups);
+    // The checker decides. If it refuses, give up the nets it names and ask again.
+    let mut verdict = r.verdict();
+    let mut rounds = 0;
+    while !verdict.clean && rounds < 50 {
+        rounds += 1;
+        let pairs = r.offenders();
+        let mut victims = Vec::new();
+        for &(a, b) in &pairs {
+            let ra = r.b.class_of(a).priority as u64 + r.hints.boost(a);
+            let victim = if b != 0 && (b as usize) < r.nets.len() && r.nets[b as usize].status == route::ROUTED && r.nets[b as usize].locked.is_empty() {
+                let rb = r.b.class_of(b).priority as u64 + r.hints.boost(b);
+                if rb < ra { b } else { a }
+            } else {
+                a
+            };
+            let mut seen = false;
+            for &v in &victims {
+                if v == victim {
+                    seen = true;
+                }
+            }
+            if !seen {
+                victims.push(victim);
+            }
+            let partner = if b == 0 { String::from("a keepout, a hole or the board edge") } else { r.b.nets[b as usize].name.clone() };
+            report.push(format!("checker refused {} near {}", r.b.nets[a as usize].name, partner));
+        }
+        if victims.is_empty() {
+            break;
+        }
+        for &v in &victims {
+            let v = v as usize;
+            r.remove_claims(v);
+            r.nets[v].wires = Vec::new();
+            r.nets[v].locked = Vec::new();
+            r.nets[v].status = route::FAILED;
+            r.nets[v].why = String::from("the checker refused its copper");
+        }
+        verdict = r.verdict();
+    }
+    if !verdict.clean {
+        return Outcome { code: REFUSED, verdict, report };
+    }
+    let mut left = Vec::new();
+    let mut n = 1;
+    while n < r.nets.len() {
+        let s = r.nets[n].status;
+        let wanted = s != route::SINGLE && s != route::SKIPPED;
+        if wanted && (s != route::ROUTED || !verdict.connected[n]) {
+            left.push(n);
+        }
+        n += 1;
+    }
+    if !left.is_empty() && pause != Pause::Never && !r.hints.finish {
+        *problems = left;
+        *why = String::from("some nets could not be routed; the rest is clean. Help with hints, or `finish` to accept");
+        return Outcome { code: PAUSED, verdict, report };
+    }
+    if pause == Pause::Always && !r.hints.finish {
+        *problems = left.clone();
+        *why = String::from("review requested (--pause always). Resume with `finish` in the hints to accept");
+        return Outcome { code: PAUSED, verdict, report };
+    }
+    let code = if left.is_empty() { DONE } else { PARTIAL };
+    Outcome { code, verdict, report }
+}
+
+fn verdict_line(r: &Router, v: &verify::Verdict) -> String {
+    let mut wanted = 0;
+    let mut connected = 0;
+    let mut n = 1;
+    while n < r.nets.len() {
+        let s = r.nets[n].status;
+        if s != route::SINGLE && s != route::SKIPPED {
+            wanted += 1;
+            if v.connected[n] {
+                connected += 1;
+            }
+        }
+        n += 1;
+    }
+    let mut s = format!(
+        "clearance {} connected {} of {} roots {} items {}",
+        if v.clean { "clean" } else { "REFUSED" },
+        connected,
+        wanted,
+        if v.roots_ok { "ok" } else { "bad" },
+        v.items
+    );
+    if v.fanned > 0 {
+        s.push_str(&format!(" (of which {} by vias to their zone: KiCad's fill makes the rest)", v.fanned));
+    }
+    s
+}
+
+fn write_outputs(r: &Router, out: &Outcome, dir: &str, problems: &Vec<usize>, why: &str) -> Result<(), String> {
+    make_dir(dir)?;
+    let st = path(dir, "state.ws");
+    let vl = verdict_line(r, &out.verdict);
+    state::save(r, &st, &vl)?;
+    text::write(&path(dir, "routes.wr"), &r.export())?;
+    text::write(&path(dir, "metrics.txt"), &r.metrics())?;
+    let mut rep = String::new();
+    rep.push_str(&format!("verdict {}\n", vl));
+    rep.push_str(&format!("summary {}\n", r.summary_line()));
+    let mut n = 1;
+    while n < r.nets.len() {
+        let s = r.nets[n].status;
+        if s != route::ROUTED && s != route::SINGLE {
+            rep.push_str(&format!("net {} {} {}\n", r.b.nets[n].name, route::status_name(s), r.nets[n].why));
+        } else if s == route::ROUTED && r.is_fanout(n) {
+            let fans = r.fan_terms(n).len();
+            rep.push_str(&format!("net {} fanned out: {} pads with a via to its zone{}{}\n", r.b.nets[n].name,
+                fans, if r.nets[n].why.is_empty() { String::new() } else { format!("; {}", r.nets[n].why) },
+                if out.verdict.connected[n] { "" } else { " (not all reach a via)" }));
+        } else if s == route::ROUTED && !r.joins_all(n) {
+            rep.push_str(&format!("net {} partial {}\n", r.b.nets[n].name, r.nets[n].why));
+        } else if s == route::ROUTED && !out.verdict.connected[n] {
+            rep.push_str(&format!("net {} routed but NOT connected per the checker\n", r.b.nets[n].name));
+        }
+        n += 1;
+    }
+    for line in &out.report {
+        rep.push_str(&format!("{}\n", line));
+    }
+    text::write(&path(dir, "report.txt"), &rep)?;
+    let ask_path = path(dir, "ask.md");
+    if out.code == PAUSED {
+        text::write(&ask_path, &r.ask(why, problems, &st, dir))?;
+    } else {
+        let _ = std::fs::remove_file(&ask_path);
+    }
+    Ok(())
+}
+
+fn finish(r: &mut Router, o: &Options) -> Result<i32, String> {
+    let mut problems = Vec::new();
+    let mut why = String::new();
+    let out = run(r, o.pause, &mut problems, &mut why);
+    write_outputs(r, &out, &o.out, &problems, &why)?;
+    println!("{}", verdict_line(r, &out.verdict));
+    println!("{}", r.summary_line());
+    match out.code {
+        DONE => println!("done: every net routed; outputs in {}/", o.out),
+        PAUSED => println!("paused: read {}/ask.md, write hints, then `wend resume {}/state.ws --hints FILE`", o.out, o.out),
+        PARTIAL => println!("done with nets unrouted: see {}/report.txt", o.out),
+        _ => println!("the checker refused the routing: see {}/report.txt", o.out),
+    }
+    Ok(out.code)
+}
+
+// ---- Candidates
+
+struct Candidate {
+    label: String,
+    unrouted: u64,
+    length: u64,
+    vias: u64,
+    crosstalk: u64,
+    cells: Vec<u32>,
+    state: Router,
+    code: i32,
+    verdict: String,
+}
+
+fn dominates(a: &Candidate, b: &Candidate) -> bool {
+    let le = a.unrouted <= b.unrouted && a.length <= b.length && a.vias <= b.vias && a.crosstalk <= b.crosstalk;
+    let lt = a.unrouted < b.unrouted || a.length < b.length || a.vias < b.vias || a.crosstalk < b.crosstalk;
+    le && lt
+}
+
+/// 1 - |A ∩ B| / |A ∪ B| over sorted cell lists, in thousandths.
+fn distance(a: &Vec<u32>, b: &Vec<u32>) -> u64 {
+    let (mut i, mut j, mut both) = (0, 0, 0u64);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            both += 1;
+            i += 1;
+            j += 1;
+        } else if a[i] < b[j] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    let union = a.len() as u64 + b.len() as u64 - both;
+    if union == 0 { 0 } else { 1000 - both * 1000 / union }
+}
+
+fn candidates(o: &Options) -> Result<i32, String> {
+    if o.words.len() < 2 {
+        return Err(String::from("candidates needs a board or a state"));
+    }
+    let src = o.words[1].clone();
+    make_dir(&o.out)?;
+    // Variants: (seed, via cost, direction mode). Each changes the order or the costs.
+    let variants: [(u64, u64, u8); 8] = [(1, 800, 0), (7, 800, 0), (1, 300, 0), (1, 2000, 0), (1, 800, 1), (13, 800, 2), (29, 500, 0), (41, 1200, 1)];
+    let mut all: Vec<Candidate> = Vec::new();
+    let mut t = 0;
+    while t < o.tries as usize && t < variants.len() {
+        let (seed, via, dir) = variants[t];
+        let mut sets = o.sets.clone();
+        sets.push((String::from("seed"), seed));
+        sets.push((String::from("via_cost"), via));
+        let mut r = if ends_with(&src, ".ws") {
+            let extra = match &o.hints {
+                Some(hp) => Some(text::read(hp)?),
+                None => None,
+            };
+            let mut r = state::load(&src, extra.as_ref(), &sets)?;
+            // A branch keeps the parent's locked wires and hints, but routes the rest afresh.
+            let mut n = 1;
+            while n < r.nets.len() {
+                if r.nets[n].status == route::ROUTED || r.nets[n].status == route::FAILED {
+                    r.rip(n);
+                    r.nets[n].status = route::OPEN;
+                }
+                n += 1;
+            }
+            r.iter = 0;
+            r
+        } else {
+            fresh(&src, &o.hints, &sets)?
+        };
+        r.p.dir_mode = dir;
+        let mut problems = Vec::new();
+        let mut why = String::new();
+        let out = run(&mut r, Pause::Never, &mut problems, &mut why);
+        let mut unrouted = 0;
+        let mut n = 1;
+        while n < r.nets.len() {
+            let s = r.nets[n].status;
+            if s != route::SINGLE && s != route::SKIPPED && (s != route::ROUTED || !out.verdict.connected[n]) {
+                unrouted += 1;
+            }
+            n += 1;
+        }
+        let mut length = 0;
+        let mut vias = 0;
+        let mut cells = Vec::new();
+        let mut n = 1;
+        while n < r.nets.len() {
+            let len = r.length(n);
+            length += len.total;
+            vias += len.vias as u64;
+            let mut c = r.touched(n);
+            cells.append(&mut c);
+            n += 1;
+        }
+        cells.sort_unstable_by_key(|c| *c);
+        let label = format!("seed {} via_cost {} dirs {}", seed, via, ["kept", "swapped", "ignored"][dir as usize]);
+        let verdict = verdict_line(&r, &out.verdict);
+        println!("try {}: {} -> {} unrouted, {}, {}", t + 1, label, unrouted, r.summary_line(), verdict);
+        let crosstalk = r.crosstalk();
+        if out.verdict.clean {
+            all.push(Candidate { label, unrouted, length, vias, crosstalk, cells, state: r, code: out.code, verdict });
+        }
+        t += 1;
+    }
+    // Keep the Pareto front, then at most `keep` of it, chosen to differ: start from the best and
+    // add the one farthest (by shared cells) from those kept.
+    let mut front = Vec::new();
+    let mut a = 0;
+    while a < all.len() {
+        let mut beaten = false;
+        let mut b = 0;
+        while b < all.len() {
+            if b != a && dominates(&all[b], &all[a]) {
+                beaten = true;
+            }
+            // Of two equal candidates keep the first.
+            if b < a && all[b].unrouted == all[a].unrouted && all[b].length == all[a].length && all[b].vias == all[a].vias && all[b].crosstalk == all[a].crosstalk {
+                beaten = true;
+            }
+            b += 1;
+        }
+        if !beaten {
+            front.push(a);
+        }
+        a += 1;
+    }
+    let mut chosen: Vec<usize> = Vec::new();
+    if !front.is_empty() {
+        let mut best = front[0];
+        for &f in &front {
+            let x = &all[f];
+            let y = &all[best];
+            if (x.unrouted, x.length) < (y.unrouted, y.length) {
+                best = f;
+            }
+        }
+        chosen.push(best);
+        while chosen.len() < o.keep && chosen.len() < front.len() {
+            let mut pick = usize::MAX;
+            let mut far = 0;
+            for &f in &front {
+                let mut taken = false;
+                for &c in &chosen {
+                    if c == f {
+                        taken = true;
+                    }
+                }
+                if taken {
+                    continue;
+                }
+                let mut near = u64::MAX;
+                for &c in &chosen {
+                    let d = distance(&all[f].cells, &all[c].cells);
+                    if d < near {
+                        near = d;
+                    }
+                }
+                if pick == usize::MAX || near > far {
+                    pick = f;
+                    far = near;
+                }
+            }
+            // Candidates that share almost all their copper are not worth a SPICE run each.
+            if pick == usize::MAX || far < 50 {
+                break;
+            }
+            chosen.push(pick);
+        }
+    }
+    let mut md = String::from("# wend candidates\n\n");
+    md.push_str(&format!("From `{}`: {} tries, {} clean, {} on the Pareto front (unrouted, length, vias, crosstalk), {} kept.\n\n", src, o.tries, all.len(), front.len(), chosen.len()));
+    md.push_str("| name | variant | unrouted | length mm | vias | noisy-quiet coupling mm | verdict |\n|---|---|---|---|---|---|---|\n");
+    let mut k = 0;
+    while k < chosen.len() {
+        let c = &all[chosen[k]];
+        let name = format!("cand-{}", k + 1);
+        let dir = path(&o.out, &name);
+        make_dir(&dir)?;
+        let out = Outcome { code: c.code, verdict: c.state.verdict(), report: Vec::new() };
+        write_outputs(&c.state, &out, &dir, &Vec::new(), "")?;
+        md.push_str(&format!("| {} | {} | {} | {} | {} | {} | {} |\n", name, c.label, c.unrouted, text::mm(c.length as i64), c.vias, text::mm(c.crosstalk as i64), c.verdict));
+        k += 1;
+    }
+    md.push_str("\nEach `cand-N/` holds state.ws, routes.wr, metrics.txt and report.txt. Branch from one with\n`wend resume cand-N/state.ws --hints FILE`, or `wend candidates cand-N/state.ws` to vary it again.\n");
+    text::write(&path(&o.out, "candidates.md"), &md)?;
+    println!("kept {} candidates; see {}/candidates.md", chosen.len(), o.out);
+    Ok(if chosen.is_empty() { PARTIAL } else { DONE })
+}
+
+fn show(o: &Options) -> Result<i32, String> {
+    let r = load(o)?;
+    let layer = match &o.layer {
+        Some(l) => match r.b.layer_by_name(l.as_bytes()) {
+            Some(l) => l,
+            None => return Err(format!("unknown layer `{}`", l)),
+        },
+        None => 0,
+    };
+    let focus = match &o.net {
+        Some(n) => match r.b.net_by_name(n.as_bytes()) {
+            Some(n) => n,
+            None => return Err(format!("unknown net `{}`", n)),
+        },
+        None => 0,
+    };
+    let (i0, j0, i1, j1) = match &o.boxed {
+        Some((a, b)) => {
+            let p = text::tuple(a.as_bytes())?;
+            let q = text::tuple(b.as_bytes())?;
+            if p.len() != 2 || q.len() != 2 || p[0] < 0 || p[1] < 0 || q[0] < 0 || q[1] < 0 {
+                return Err(String::from("--box wants i0,j0 i1,j1"));
+            }
+            (p[0] as usize, p[1] as usize, q[0] as usize, q[1] as usize)
+        }
+        None => {
+            if focus != 0 {
+                r.region(focus as usize, 6)
+            } else {
+                (0, 0, r.g.nx - 1, r.g.ny - 1)
+            }
+        }
+    };
+    let m = r.map(layer, grid::min(i0, i1), grid::min(j0, j1), grid::max(i0, i1), grid::max(j0, j1), focus);
+    println!("layer {} ({}); {}", layer, r.b.layers[layer].name, r.legend_text(&m.legend));
+    print!("{}", m.text);
+    println!("{}", ask::LEGEND);
+    Ok(DONE)
+}
+
+fn main_inner(args: Vec<String>) -> Result<i32, String> {
+    let o = options(&args)?;
+    if o.words.is_empty() || text::same(&o.words[0], "help") {
+        print!("{}", HELP);
+        return Ok(DONE);
+    }
+    let cmd = o.words[0].clone();
+    if text::same(&cmd, "route") {
+        if o.words.len() < 2 {
+            return Err(String::from("route needs a board file"));
+        }
+        let mut r = fresh(&o.words[1], &o.hints, &o.sets)?;
+        finish(&mut r, &o)
+    } else if text::same(&cmd, "resume") {
+        let mut r = load(&o)?;
+        finish(&mut r, &o)
+    } else if text::same(&cmd, "candidates") {
+        candidates(&o)
+    } else if text::same(&cmd, "check") {
+        let r = load(&o)?;
+        let v = r.verdict();
+        println!("{}", verdict_line(&r, &v));
+        let mut n = 1;
+        while n < r.nets.len() {
+            let s = r.nets[n].status;
+            if s != route::SINGLE && s != route::SKIPPED && !v.connected[n] {
+                println!("unconnected {} ({})", r.b.nets[n].name, route::status_name(s));
+                for (x, y, layers) in r.unreached(n) {
+                    println!("  pad not reached: ({}, {}) mm, layers {}", text::mm(x), text::mm(y), layers);
+                }
+            }
+            n += 1;
+        }
+        Ok(if v.clean { DONE } else { REFUSED })
+    } else if text::same(&cmd, "show") {
+        show(&o)
+    } else if text::same(&cmd, "export") {
+        let r = load(&o)?;
+        print!("{}", r.export());
+        Ok(DONE)
+    } else if text::same(&cmd, "metrics") {
+        let r = load(&o)?;
+        print!("{}", r.metrics());
+        Ok(DONE)
+    } else {
+        Err(format!("unknown command `{}`; try `wend help`", cmd))
+    }
+}
+
+fn main() {
+    let mut args = Vec::new();
+    for a in std::env::args() {
+        args.push(a);
+    }
+    let code = match main_inner(args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("wend: {}", e);
+            ERROR
+        }
+    };
+    std::process::exit(code);
+}

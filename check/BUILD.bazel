@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The verified checker. Its contracts and specs/Lib.antt are what wend's verdicts mean.
+rattle_library(
+    name = "wend_check",
+    deps = ["@rattle//library/std"],
+)

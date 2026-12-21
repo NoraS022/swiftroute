@@ -1,0 +1,93 @@
+# Benchmark
+
+`tools/bench.py` takes each board through export, route (several times), import and KiCad's DRC, on a scratch copy:
+
+```bash
+python3 tools/bench.py --wend BIN --work DIR --runs 2 \
+    --board NAME=BOARD.kicad_pcb[:EXPORT_OPTS[:ROUTE_OPTS]] --board tiny=examples/tiny.wb
+```
+
+## Results, 2026-12-20
+
+- **Build:** the `tools/smoke.py` rustc build (O3, overflow checks on).
+- **Proved build:** compared afterwards, `bazel-bin/wend/wend` ran at the same speed and memory: BLDC took 56.8 s and 299 MB, and Agent Bud with In2 open took 255 s and 350 MB.
+- **Library tie-breaking (fixed):** on Agent Bud the two builds first disagreed, with 119 and 118 nets. Nets of equal rank were sorted with `sort_unstable_by_key`, and the two standard libraries order such ties differently. The sort now uses the whole (rank, net) key, and both builds write byte-identical routes.
+- **The tables are from before that fix.** Under the new fixed order:
+  - BLDC routes 80 of 103 nets (it was 79).
+  - Agent Bud with In2 open routes 117 of 131 (it was 119), with 0 KiCad DRC errors. KiCad then reports 125 unconnected items, not 73: 3V3_AON (40), GND (30), VDD_0V9 (23) and VSYS (12). Those are poured nets whose zones the In2 tracks cut up. That is the price of `--route-planes`.
+- **Machine:** one core of the development machine, with other jobs running alongside.
+- **Repeatability:** routing is deterministic for a given seed, so the runs of each board gave identical results.
+
+| Board | Layers | Grid | Export | Route (median) | Peak memory | Nets connected | Vias | Checker | KiCad DRC errors | KiCad unconnected items (input → routed) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `examples/tiny.wb` | 2 | 0.1 mm | – | 0.01 s | 18 MB | 4 of 4 | 1 | clean | – | – |
+| BLDC controller v3 (190 parts) | 4 (2 planes) | 0.1 mm, 702×722 | 10.5 s | 57 s | 302 MB | 79 of 103 | 175 | clean | **0** | 378 → 88 |
+| Agent Bud Rev 0.2, In2 kept a plane | 6 | 0.05 mm, 1752×270 | 3.5 s | 433–617 s | 349 MB | 96 of 131, GND fanned out | 540 | clean | **0** | 499 → 197; GND fully connected |
+| Agent Bud Rev 0.2, In2 open to tracks | 6 | 0.05 mm | 3.4 s | 248 s | 341 MB | 119 of 131, GND fanned out | 732 | clean | **0** | 499 → 73; 39 of them GND islands |
+
+For comparison, Agent Bud's own notes (`docs/BOARD.md` in that project) give Freerouting 2.4.1's result on the same placement, with In2 open:
+- 1 h 52 min with 8 threads and 100 passes;
+- 34 connections on 26 nets left open;
+- 7 DRC errors.
+
+wend's run with In2 open:
+- 4 min on one thread;
+- 12 nets left open, 11 signal nets plus part of GND, with GND split into islands by signal tracks on In2;
+- 0 DRC errors.
+
+Those Freerouting numbers come from the Agent Bud project's notes. The same-day rerun is in the next section.
+
+## Head-to-head with Freerouting 2.4.1, 2026-12-21
+
+Same machine (i5-13600KF, 14 cores / 20 threads), same placements, judged the same way: a copy of each result, zones refilled, `kicad-cli pcb drc --severity-all`. No extra GND pours were added for either router. Runtime and memory come from `tools/measure.py`, which samples the whole process tree from /proc every 0.25 s. Average cores is CPU time ÷ wall time. Freerouting ran with `-mp 100` and a 5 GB memory cap; its default thread count here is 19 (`-mt`).
+
+| Run | Nets complete | Unconnected items | DRC errors | Track | Vias on routed nets | Wall | CPU | Avg cores | Peak threads | Peak / mean memory |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Agent Bud, wend | **115/131** | 132 | **0** | **3,082 mm** | 648 (+187 GND fan-out) | **289 s** | **288 s** | 1.00 | 1 | **341 / 322 MB** |
+| Agent Bud, Freerouting, 19 threads | 108/131 | **30** | 3 (clearance) | 4,139 mm | 560 incl. 74 pre-placed micro | 6,896 s | 7,538 s | 1.09 | 57 | 2,561 / 1,712 MB |
+| BLDC, wend | 88/112 | 93 | **0** | 1,788 mm | 173 (72 pre-placed + 101 new) | **60 s** | **60 s** | 0.99 | 1 | **299 / 288 MB** |
+| BLDC, Freerouting, 19 threads ⚠ | 83/112 | 109 | 75 | 2,821 mm | 163 | 1,278 s | 1,383 s | 1.08 | 57 | 2,402 / 2,069 MB |
+| BLDC, Freerouting, `-mt 1` ⚠ | 89/112 | 104 | 91 | 3,323 mm | 206 | 1,347 s | 1,580 s | 1.17 | 58 | 1,496 / 1,388 MB |
+
+| Agent Bud, wend, per-wire legalisation | **116/131** | 57 (42 of them GND) | **0** | 3,492 mm | 855 through + 74 pre-placed micro (all vias) | **230 s** | **229 s** | 1.00 | 1 | **404 / 379 MB** |
+| BLDC, wend, per-wire legalisation | **92/112** | **22** | **0** | 2,467 mm | 260 (72 pre-placed + 188 new) | **55 s** | **55 s** | 0.99 | 1 | **318 / 308 MB** |
+| BLDC, Freerouting, fair task, 19 threads | 75/112 | 46 | 20 (18 clearance, 2 starved_thermal) | 2,671 mm | 163 | 1,428 s | 1,561 s | 1.09 | 58 | 2,352 / 2,254 MB |
+
+**Per-wire legalisation, same day.** These two rows come from the change described in DESIGN.md (Legalisation), built with `tools/smoke.py`. Since then, a clashing wire is given up rather than its whole net:
+- **Agent Bud:** unconnected items fell from 132 to 57. 42 of the 57 are GND islands: GND relies on the In2 zone, which signal tracks on In2 split, and no extra pours were added. Outside GND, wend leaves 15 open items and Freerouting 26.
+- **BLDC:** unconnected items fell from 93 to 22.
+- **Cost:** both boards gain track and vias, because copper that used to be thrown away is kept.
+
+**Agent Bud.** Both routers could put tracks on In2.
+- **Where wend wins:** it is 24× faster, uses 7.5× less memory and 26% less track, and has no DRC errors.
+- **Where Freerouting wins:** it leaves far fewer connections open, 30 against 132.
+- **Why wend's open count was high:** this run predates per-wire legalisation (below). wend then dropped any net it couldn't finish cleanly. Its 15 dropped nets include the big power nets 3V3_AON (40 items), VDD_0V9 (23) and VSYS (12). Freerouting leaves a few gaps spread over many nets.
+- **Via trade:** wend uses about 40% more signal vias than Freerouting in exchange for less track. All of them are 0.15 mm through vias, which the design already needs; wend adds no microvias.
+- **Freerouting's progress:** it reached 31 unrouted after about 70 minutes, then stalled. Its violation count stayed at 181 until it finished.
+
+**BLDC: the ⚠ rows are not a fair comparison.** Freerouting was given a task with the poured nets removed. Importing its session then deleted those nets' 297 vias and 174 tracks, which inflates its unconnected count. Restoring that copper gives 38 unconnected but 164 shorts, because Freerouting never knew the copper was there. A fair rerun must pass that copper to Freerouting as fixed obstacles.
+
+**Fair BLDC run.** `fr_bldc_fair` passes the poured nets' 174 track segments and 297 vias to Freerouting as keepouts, each grown by 300 µm (the POWER class) or 250 µm (GND, to cover the HV signal class). After the import, that copper is copied back before judging.
+- **Result:** 75/112 nets complete, 46 unconnected and 20 DRC errors, against wend's 92/112, 22 and 0.
+- **Time and memory:** Freerouting took 24 min and 2.35 GB, wend 55 s and 318 MB.
+- **Biases:**
+  - Against Freerouting: the grown keepouts are conservative and leave it a little less room.
+  - For Freerouting: it starts without the 72 pre-placed signal vias that wend has to keep.
+- **Vias:** wend adds 188 vias on the routed nets, Freerouting 163. 41 of wend's are on +3V3, where more vias help.
+
+**Threads.** Freerouting averaged 1.1 cores whether given 19 threads or 1. Its extra threads add memory, not speed, so a single-threaded wend is not losing on cores.
+
+**Load.** Other work kept the 1-minute load between 3 and 90 during the Freerouting runs, so its wall times are pessimistic. CPU time is the fairer figure.
+
+**Via cost.** Standard through vias aren't priced per hole at prototype fabs. Price is set by the smallest hole, the layer count and the special via types (via-in-pad, blind/buried, microvias). In volume, drilling time grows with hole count. The real costs of extra through vias are clearance holes cut into the planes and, on fast nets such as DDR, about 1 nH and a stub per via. `set via_cost` and `vias NET PERCENT` trade vias against length.
+
+## Notes
+
+- **Every KiCad DRC error found along the way was in the bridge's geometry, not in routing that the checker had accepted.** All are fixed:
+  - a net-tie bridge polygon was missing;
+  - track ends grazed pads instead of sitting on them;
+  - thermal spokes were starved;
+  - keepouts sampled too coarsely, or skipped for an outline that was 98% of its box.
+- **Correctness cost three BLDC nets.** The keepout fix grows non-rectangular rule areas and outline notches by one sampling step, so they cover every sliver, and BLDC dropped from 82 to 79 nets. Before, the keepouts were tighter but could leave copper too close to an edge.
+- **Export of the BLDC board takes 10 s.** It samples the area outside the rounded board outline on a fine grid. That is slow but harmless.
+- **Agent Bud with In2 as a plane varied in time (433–617 s) but not in result.** Other jobs on the machine are the likely cause.

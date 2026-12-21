@@ -1,0 +1,426 @@
+//! The board as the router sees it, read from a `.wb` file that `bridge/kicad_bridge.py export`
+//! writes. See docs/FORMATS.md. All lengths are nanometres from the area's corner.
+
+use crate::text::{is, lines, nat, read, string, Line};
+use wend_check::{Area, Item, DRILL, VIA};
+
+pub const ANY: u8 = 0;
+pub const ACROSS: u8 = 1; // prefers moves along x
+pub const DOWN: u8 = 2; // prefers moves along y
+
+pub struct Layer {
+    pub name: String,
+    pub dir: u8,
+    /// A plane (a pour that covers the layer): vias may pass, tracks may not.
+    pub plane: bool,
+}
+
+pub struct Class {
+    pub name: String,
+    /// Track width on each layer, for impedance control.
+    pub width: Vec<u64>,
+    pub clearance: u64,
+    pub via_d: u64,
+    pub via_drill: u64,
+    /// Gap between the two tracks of a differential pair; 0 means the clearance.
+    pub gap: u64,
+    pub priority: u32,
+    pub max_vias: u32,
+    /// Noisy nets are kept away from quiet ones by an extra cost.
+    pub noisy: bool,
+    pub quiet: bool,
+    /// Left to a copper pour: not routed.
+    pub pour: bool,
+    /// Cost of each layer, in percent of the normal cost.
+    pub layer_cost: Vec<u32>,
+}
+
+pub struct Net {
+    pub name: String,
+    pub class: usize,
+    /// The other net of a differential pair, or 0.
+    pub pair: u32,
+    /// Whether this is the second (N) net of its pair, routed after its partner.
+    pub follower: bool,
+    /// Connected by a copper pour in KiCad, so not routed here.
+    pub pour: bool,
+    /// Layers (a mask) on which the net has a zone. A pour net's pad on none of these layers
+    /// needs a via down to one: its fan-out.
+    pub zones: u32,
+}
+
+/// What must be connected: a pad, or an island of copper that is already joined (pads and kept
+/// tracks). Indices into `fixed`; the first is the island's main pad.
+pub struct Terminal {
+    pub net: u32,
+    pub items: Vec<usize>,
+}
+
+pub struct Group {
+    pub name: String,
+    pub target: u64,
+    pub tolerance: u64,
+    pub nets: Vec<u32>,
+}
+
+pub struct Board {
+    pub path: String,
+    /// The KiCad position of this file's (0, 0), to write routes back.
+    pub origin: (i64, i64),
+    pub area: Area,
+    pub pitch: u64,
+    /// The position of cell (0, 0).
+    pub grid0: (u64, u64),
+    pub hole_clearance: u64,
+    pub layers: Vec<Layer>,
+    pub classes: Vec<Class>,
+    /// Indexed by net id; net 0 is a placeholder for keepouts.
+    pub nets: Vec<Net>,
+    pub fixed: Vec<Item>,
+    pub terminals: Vec<Terminal>,
+    pub groups: Vec<Group>,
+}
+
+impl Board {
+    pub fn copper_mask(&self) -> u32 {
+        (1u32 << self.layers.len()) - 1
+    }
+
+    pub fn net_by_name(&self, name: &[u8]) -> Option<u32> {
+        if !name.is_empty() && name[0] == b'#' {
+            return match nat(&name[1..]) {
+                Ok(v) if (v as usize) < self.nets.len() && v > 0 => Some(v as u32),
+                _ => None,
+            };
+        }
+        let mut id = 1;
+        while id < self.nets.len() {
+            if self.nets[id].name.as_bytes() == name {
+                return Some(id as u32);
+            }
+            id += 1;
+        }
+        None
+    }
+
+    pub fn class_of(&self, net: u32) -> &Class {
+        &self.classes[self.nets[net as usize].class]
+    }
+
+    pub fn width(&self, net: u32, layer: usize) -> u64 {
+        self.class_of(net).width[layer]
+    }
+
+    pub fn layer_by_name(&self, name: &[u8]) -> Option<usize> {
+        let mut k = 0;
+        while k < self.layers.len() {
+            if self.layers[k].name.as_bytes() == name {
+                return Some(k);
+            }
+            k += 1;
+        }
+        match nat(name) {
+            Ok(v) if (v as usize) < self.layers.len() => Some(v as usize),
+            _ => None,
+        }
+    }
+}
+
+fn err(line: &Line, what: &str) -> String {
+    format!("board line {}: {}", line.number, what)
+}
+
+fn word<'a>(line: &'a Line, k: usize) -> Result<&'a [u8], String> {
+    if k < line.words.len() {
+        Ok(&line.words[k])
+    } else {
+        Err(err(line, "too few fields"))
+    }
+}
+
+fn num(line: &Line, k: usize) -> Result<u64, String> {
+    match nat(word(line, k)?) {
+        Ok(v) => Ok(v),
+        Err(e) => Err(err(line, &e)),
+    }
+}
+
+fn item(line: &Line, start: usize, net: u32, layers: u32) -> Result<Item, String> {
+    Ok(Item {
+        net,
+        layers,
+        x: num(line, start)?,
+        y: num(line, start + 1)?,
+        hw: num(line, start + 2)?,
+        hh: num(line, start + 3)?,
+        r: num(line, start + 4)?,
+        clr: num(line, start + 5)?,
+    })
+}
+
+fn find_class(classes: &Vec<Class>, name: &[u8]) -> Option<usize> {
+    let mut k = 0;
+    while k < classes.len() {
+        if classes[k].name.as_bytes() == name {
+            return Some(k);
+        }
+        k += 1;
+    }
+    None
+}
+
+pub fn load(path: &str) -> Result<Board, String> {
+    let bytes = read(path)?;
+    let all = lines(&bytes);
+    if all.is_empty() || !is(&all[0].words[0], "wend-board") {
+        return Err(format!("`{}` is not a wend board (first line must be `wend-board 1`)", path));
+    }
+    let mut b = Board {
+        path: String::from(path),
+        origin: (0, 0),
+        area: Area { x0: 0, y0: 0, x1: 0, y1: 0 },
+        pitch: 0,
+        grid0: (0, 0),
+        hole_clearance: 0,
+        layers: Vec::new(),
+        classes: Vec::new(),
+        nets: Vec::new(),
+        fixed: Vec::new(),
+        terminals: Vec::new(),
+        groups: Vec::new(),
+    };
+    b.nets.push(Net { name: String::from("(keepout)"), class: 0, pair: 0, follower: false, pour: false, zones: 0 });
+    let mut grid_given = false;
+    // (net, island) of each terminal so far.
+    let mut islands: Vec<(u32, u64)> = Vec::new();
+    let mut k = 1;
+    while k < all.len() {
+        let line = &all[k];
+        k += 1;
+        let w = &line.words[0];
+        if is(w, "origin") {
+            let x = crate::text::int(word(line, 1)?).map_err(|e| err(line, &e))?;
+            let y = crate::text::int(word(line, 2)?).map_err(|e| err(line, &e))?;
+            b.origin = (x, y);
+        } else if is(w, "area") {
+            b.area = Area { x0: num(line, 1)?, y0: num(line, 2)?, x1: num(line, 3)?, y1: num(line, 4)? };
+        } else if is(w, "pitch") {
+            b.pitch = num(line, 1)?;
+        } else if is(w, "grid") {
+            b.grid0 = (num(line, 1)?, num(line, 2)?);
+            grid_given = true;
+        } else if is(w, "hole_clearance") {
+            b.hole_clearance = num(line, 1)?;
+        } else if is(w, "layer") {
+            if b.layers.len() >= 29 {
+                return Err(err(line, "at most 29 copper layers"));
+            }
+            let d = word(line, 2)?;
+            let dir = if is(d, "h") { ACROSS } else if is(d, "v") { DOWN } else { ANY };
+            let plane = line.words.len() > 3 && is(&line.words[3], "plane");
+            b.layers.push(Layer { name: string(word(line, 1)?), dir, plane });
+        } else if is(w, "class") {
+            let nl = b.layers.len();
+            if nl == 0 {
+                return Err(err(line, "`layer` lines must come before classes"));
+            }
+            let mut c = Class {
+                name: string(word(line, 1)?),
+                width: Vec::new(),
+                clearance: 0,
+                via_d: 0,
+                via_drill: 0,
+                gap: 0,
+                priority: 0,
+                max_vias: 1000,
+                noisy: false,
+                quiet: false,
+                pour: false,
+                layer_cost: Vec::new(),
+            };
+            let mut width = 0;
+            let mut per_layer: Vec<(usize, u64)> = Vec::new();
+            let mut costs: Vec<(usize, u32)> = Vec::new();
+            let mut j = 2;
+            while j < line.words.len() {
+                let key = &line.words[j];
+                if is(key, "width") {
+                    width = num(line, j + 1)?;
+                    j += 2;
+                } else if is(key, "clearance") {
+                    c.clearance = num(line, j + 1)?;
+                    j += 2;
+                } else if is(key, "via") {
+                    c.via_d = num(line, j + 1)?;
+                    c.via_drill = num(line, j + 2)?;
+                    j += 3;
+                } else if is(key, "gap") {
+                    c.gap = num(line, j + 1)?;
+                    j += 2;
+                } else if is(key, "priority") {
+                    c.priority = num(line, j + 1)? as u32;
+                    j += 2;
+                } else if is(key, "max_vias") {
+                    c.max_vias = num(line, j + 1)? as u32;
+                    j += 2;
+                } else if is(key, "noisy") {
+                    c.noisy = true;
+                    j += 1;
+                } else if is(key, "quiet") {
+                    c.quiet = true;
+                    j += 1;
+                } else if is(key, "pour") {
+                    c.pour = true;
+                    j += 1;
+                } else if is(key, "layer_width") {
+                    let l = num(line, j + 1)? as usize;
+                    per_layer.push((l, num(line, j + 2)?));
+                    j += 3;
+                } else if is(key, "layer_cost") {
+                    let l = num(line, j + 1)? as usize;
+                    costs.push((l, num(line, j + 2)? as u32));
+                    j += 3;
+                } else {
+                    return Err(err(line, &format!("unknown class field `{}`", string(key))));
+                }
+            }
+            if width == 0 || c.via_d == 0 || c.via_drill == 0 {
+                return Err(err(line, "a class needs `width` and `via D DRILL`"));
+            }
+            let mut l = 0;
+            while l < nl {
+                c.width.push(width);
+                c.layer_cost.push(100);
+                l += 1;
+            }
+            for &(l, w2) in &per_layer {
+                if l < nl {
+                    c.width[l] = w2;
+                }
+            }
+            for &(l, p) in &costs {
+                if l < nl {
+                    c.layer_cost[l] = p;
+                }
+            }
+            b.classes.push(c);
+        } else if is(w, "net") {
+            let id = num(line, 1)? as usize;
+            if id != b.nets.len() {
+                return Err(err(line, "nets must be numbered 1, 2, 3, ... in order"));
+            }
+            let class = match find_class(&b.classes, word(line, 3)?) {
+                Some(c) => c,
+                None => return Err(err(line, "unknown class (define classes before nets)")),
+            };
+            let pour = line.words.len() > 4 && is(&line.words[4], "pour");
+            b.nets.push(Net { name: string(word(line, 2)?), class, pair: 0, follower: false, pour, zones: 0 });
+        } else if is(w, "zone") {
+            let n = match b.net_by_name(word(line, 1)?) {
+                Some(n) => n,
+                None => return Err(err(line, "unknown net")),
+            };
+            let l = match b.layer_by_name(word(line, 2)?) {
+                Some(l) => l,
+                None => return Err(err(line, "unknown layer (define layers before zones)")),
+            };
+            b.nets[n as usize].zones |= 1 << l;
+        } else if is(w, "pair") {
+            let p = b.net_by_name(word(line, 1)?);
+            let n = b.net_by_name(word(line, 2)?);
+            match (p, n) {
+                (Some(p), Some(n)) if p != n => {
+                    b.nets[p as usize].pair = n;
+                    b.nets[n as usize].pair = p;
+                    b.nets[n as usize].follower = true;
+                }
+                _ => return Err(err(line, "pair needs two different known nets")),
+            }
+        } else if is(w, "group") {
+            let mut g = Group {
+                name: string(word(line, 1)?),
+                target: num(line, 2)?,
+                tolerance: num(line, 3)?,
+                nets: Vec::new(),
+            };
+            let mut j = 4;
+            while j < line.words.len() {
+                match b.net_by_name(&line.words[j]) {
+                    Some(n) => g.nets.push(n),
+                    None => return Err(err(line, "unknown net in group")),
+                }
+                j += 1;
+            }
+            b.groups.push(g);
+        } else if is(w, "pad") || is(w, "item") {
+            let net = num(line, 1)? as u32;
+            if net as usize >= b.nets.len() {
+                return Err(err(line, "unknown net id"));
+            }
+            let layers = num(line, 2)? as u32;
+            let it = item(line, 3, net, layers)?;
+            if is(w, "pad") && net != 0 {
+                // Items with one net and one island number are one terminal.
+                let island = if line.words.len() > 9 { Some(num(line, 9)?) } else { None };
+                let mut joined = false;
+                if let Some(isl) = island {
+                    let mut t = 0;
+                    while t < islands.len() {
+                        if islands[t] == (net, isl) {
+                            b.terminals[t].items.push(b.fixed.len());
+                            joined = true;
+                        }
+                        t += 1;
+                    }
+                }
+                if !joined {
+                    islands.push((net, match island { Some(i) => i, None => u64::MAX }));
+                    b.terminals.push(Terminal { net, items: vec![b.fixed.len()] });
+                }
+            }
+            b.fixed.push(it);
+        } else if is(w, "hole") {
+            let hole = Item {
+                net: 0,
+                layers: DRILL,
+                x: num(line, 1)?,
+                y: num(line, 2)?,
+                hw: 0,
+                hh: 0,
+                r: num(line, 3)?,
+                clr: b.hole_clearance,
+            };
+            b.fixed.push(hole);
+        } else if is(w, "keepout") {
+            let mut layers = num(line, 1)? as u32;
+            if line.words.len() > 6 && is(&line.words[6], "novia") {
+                layers |= VIA;
+            }
+            b.fixed.push(Item {
+                net: 0,
+                layers,
+                x: num(line, 2)?,
+                y: num(line, 3)?,
+                hw: num(line, 4)?,
+                hh: num(line, 5)?,
+                r: 0,
+                clr: 0,
+            });
+        } else {
+            return Err(err(line, &format!("unknown line `{}`", string(w))));
+        }
+    }
+    if b.pitch < 2 || b.pitch % 2 != 0 {
+        return Err(String::from("board needs an even `pitch` in nm"));
+    }
+    if b.layers.is_empty() || b.classes.is_empty() {
+        return Err(String::from("board needs `layer` and `class` lines"));
+    }
+    if b.area.x1 <= b.area.x0 || b.area.y1 <= b.area.y0 {
+        return Err(String::from("board needs an `area X0 Y0 X1 Y1`"));
+    }
+    if !grid_given {
+        b.grid0 = (b.area.x0, b.area.y0);
+    }
+    Ok(b)
+}

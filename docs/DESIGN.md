@@ -1,0 +1,122 @@
+# wend: design
+
+## The shape of it
+
+wend follows the pattern of Rattle's verified ray tracer (`rattle/examples/ray_tracer`). A small trusted core carries proved contracts, and a larger untrusted program does the hard, heuristic work. The core is a *certificate checker*, as `skills/rattle/references/large.md` recommends: keep heuristics out of proofs and check their output.
+
+| Part | Language | Trusted? | What it does |
+|---|---|---|---|
+| `check/` (`wend_check`) | Rattle `.rt` with AnTT specs and proofs | **Verified**: each public function provably computes its spec | Clearance, placement and connectivity of a set of copper pieces |
+| `wend/` | Rattle's Rust dialect, `.rs` | Proved free of UB, overflow and out-of-bounds panics; no functional claims | Routing, hints, candidates, files |
+| `bridge/` | Python and pcbnew | Trusted, unverified | KiCad geometry to rounded rectangles, and back |
+| KiCad DRC | | Independent second opinion | Run after import |
+
+## What the checker proves
+
+Every piece of copper is a rounded rectangle on a set of layers, in integer nanometres. The specs in `check/specs/Lib.antt` define, as plain functions:
+
+- **`apart e f`**: the exact clearance test between two rounded rectangles: `(r₁ + r₂ + max(clr₁, clr₂))² ≤ dx² + dy²`. Here `dx` and `dy` are the gaps between the boxes, or 0 where the boxes overlap.
+- **`fine e f`**: two pieces are fine together if they share no layer, or if they are of the same net and not both drills, or if they are apart. Holes keep hole clearance even within a net.
+- **`placed area e`**: the piece lies inside the routing area, which is the board shrunk by the edge clearance. A piece must also have a net and be small enough that the arithmetic cannot overflow.
+- **`clean area fixed routed`**: every routed piece is placed and fine with every fixed piece and every *other* routed piece.
+- **`touch e f`**: the copper of two pieces meets.
+- **`Reach items roots i`**: an inductive definition. Piece i can be reached from a root through a chain of touching pieces of the same net.
+- **`lone items roots`**: the roots name pieces, and no two roots share a net.
+
+The verified functions (`check/src/lib.rt`) carry `ensures { result ≡ specs.X … }`.
+
+- `clean`, `fine`, `apart`, `placed` and `lone` compute their specs exactly.
+- `reach(items, roots, links)` takes the router's list of links as a hint. It proves that every piece it marks `true` really is reachable. A wrong or missing link can only make it say *not connected*, never *connected* falsely.
+
+`wend`'s verdict calls these on the router's output:
+- all fixed copper and all routed pieces go to `clean`;
+- for each net, its pads and its routed pieces go to `reach`, rooted at the first pad;
+- the net counts as connected only if every pad is marked.
+
+**Clean** in a report means `clean` returned true, and **connected** means `reach` marked every pad.
+
+What this does not cover:
+
+- **The bridge's geometry is trusted.**
+  - A pad at a rotation that isn't a multiple of 90° is exported as its bounding box. That is conservative.
+  - A zone, arc or polygon becomes a set of rectangles that covers it.
+  - A mistake here, such as a missed piece of copper, is invisible to the checker. That happened once during development: a net-tie bridge polygon was missing, and KiCad's DRC caught it. Running KiCad's DRC after import is part of the loop for this reason.
+- **Translation to KiCad segments is trusted.** `export.rs` merges steps into segments that lie inside the checked pieces. The argument is in the code; it isn't proved.
+- **Touching counts as connected in the spec.** Copper that only grazes counts. KiCad also wants a track's end inside its pad, so the router only connects through cells whose centres are on the pad. The spec is looser than KiCad here.
+- **The `clean-means` lemma is not yet proved.** It would show that the boolean `clean` implies the quantified `Clean` in the specs. Until then the statement reviewed is the boolean spec, which is plain and short.
+- **No electrical claims.** Impedance, crosstalk and SPICE numbers are estimates for ranking.
+- **The proofs check only in a Rattle build.** The checker has the loop invariants in `check/proofs/Invariants.antt`. It also has two proved lemmas in `check/proofs/Marks.antt`: marking a root, or an item that touches a marked item, keeps every mark a proof of `Reach`. The build is `bazel build //check:wend_check //wend:wend`. Iterate with `bazel run //check:wend_check.dev`. The `tools/smoke.py` binary is the same code without contracts, built by rustc.
+
+## The router
+
+The algorithms come from a literature pass. Sources are named where they matter.
+
+- **Grid and geometry.**
+  - A 3D grid: cells × copper layers.
+  - Moves go to 8 neighbours. A track's centreline runs through cell centres, and a through via changes layer.
+  - Legality against fixed copper is exact:
+    - A cell is a disc of the track's radius.
+    - A step is the box the checker will see, also grown by that radius. A 45° step is the square between its ends.
+    - Both are tested with the same `apart` as the checker, once, when the maps are built.
+  - Between nets, claims are per *victim* class: offsets where another class's track or via centre would be too close. So a wide power track and a thin signal each get exactly the spacing they need.
+  - The grid's pitch and phase are chosen so that most pads' centrelines fall on cells.
+- **Search.** A* with the octile distance as heuristic, with costs for:
+  - wrong-direction moves (each layer has a preferred direction);
+  - vias;
+  - layer preferences;
+  - crosstalk (noisy and quiet classes);
+  - the agent's `avoid` boxes.
+- **Multi-pin nets.** A Steiner tree is grown one pad at a time from the tree so far: maze routing to the nearest unconnected pad, as in Lee and Hightower style routers. This gives near-Steiner lengths without a separate Steiner solver.
+- **Negotiated congestion** (PathFinder, McMurchie and Ebeling 1995, and its descendants in FPGA and PCB routing):
+  - Every net is routed allowing overlaps.
+  - Overlapping cells get a *present* cost that grows each iteration (×1.5) and a *history* cost that accumulates.
+  - The nets that still clash are rerouted, until none clash or progress stalls.
+- **Legalisation.** If the negotiation stops with clashes, wires are given up one at a time until the rest is clean. Each step takes one clashing wire, plus any wire that grew from it, rather than a whole net. It picks the lowest-priority net first, then the cut that leaves the fewest pads unjoined, then the one that clears the most clashing cells. A cut net keeps its clean part: the report lists it as `partial`, and length matching skips it. Dropping whole nets, the old rule, emptied the big power nets first. Then any net the checker refuses is dropped and reported. The checker is the last word, not the router's own bookkeeping.
+- **Differential pairs.** The follower net gets a discount on the ring of cells at the pair's gap beside its partner, so it runs alongside: the "virtual fat trace" idea, done as a cost.
+- **Length matching.** Serpentine U-bumps are added on straight runs of the shorter nets of a group, until they are within tolerance. Each bump is checked like any wire.
+- **Plane fan-out.** A poured net's pad that is off its zone's layers gets a short track and a through via, placed before any signal and never ripped up. The checker checks this copper's clearance like any other. The checker can't see the zone itself, so such a net counts as done when each pad reaches one of its own vias through touching copper, each touch decided by the verified `touch`. KiCad's zone fill and DRC check the rest of the way. The verdict line reports these nets separately.
+- **Neck-down.** A stub into a pad narrower than the net's track uses the pad's width, as a person would draw it.
+- **Thermal room.** Through-hole pads of poured nets get a reserved ring for their spokes, so routing doesn't starve their thermal reliefs. This was found by KiCad's DRC on the test board.
+
+Not done yet:
+- BGA escape by network flow;
+- any-angle or post-route smoothing beyond 45°;
+- blind and buried vias;
+- per-layer clearances.
+
+## Collaboration: why pause and exit
+
+wend has no UI, so it pauses by *exiting* with status 3. It leaves:
+- `state.ws`: all it needs to resume, including the negotiation history;
+- `ask.md`: why it stopped, the worst nets with maps of their surroundings, the nets they clash with, and the hint grammar.
+
+The agent, an LLM or a person, answers with a hint file, and `wend resume` carries on.
+
+- **Why exit instead of a protocol:** the agent can take minutes and run other tools in between, and every step leaves files to inspect.
+- **Why hints and not edits:** hints *steer*, and the checker still judges.
+  - A locked wire is checked against fixed copper when accepted.
+  - The whole board is checked by the verified checker at the end.
+  - A bad hint is refused with a reason that goes into the next `ask.md`. It never aborts the run.
+- **Where an agent beats the rules:** the global choices that local search gets wrong:
+  - which side of a wall a bus should pass;
+  - which layer a group of nets should own;
+  - routing order;
+  - a path for an electrically important net.
+
+## Candidates
+
+`wend candidates` routes variants: seeds, via costs, and swapped preferred directions. Each gets a score vector: unrouted nets, length, vias, coupled length between nets, and pair skew. It keeps:
+
+1. the Pareto front: variants no other variant beats on every score;
+2. of those, a greedy max-min diverse subset by the Jaccard distance between the cells they use. Variants closer than 5% count as one.
+3. at most `--keep` (3) of them.
+
+So the user sees a few real alternatives, not dozens of near-copies.
+
+`kicad_bridge.py spice-eval` then estimates each candidate's parasitics:
+- **R:** ρ·l / (w·t).
+- **L and C per length:** from Z₀ and ε_eff. Hammerstad–Jensen is used for microstrip on outer layers, a stripline formula for inner layers, with copper thickness and dielectric read from the board's stackup.
+- **Vias:** about 0.6 nH and 0.3 pF each.
+- **Coupling:** a coefficient of about 1/(1 + (s/h)²) over the shared length.
+
+It runs ngspice step responses for delay on the longest nets and crosstalk on the most coupled pairs. These numbers rank candidates against each other. They are not sign-off values.

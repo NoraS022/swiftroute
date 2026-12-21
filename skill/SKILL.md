@@ -1,0 +1,164 @@
+---
+name: wend
+description: Route a KiCad PCB with wend, a small verified grid router with no UI, and collaborate with it. When it pauses, read its ask.md, draw or steer the hard nets with hints, and resume. Can also produce a few diverse routing candidates and rank them by SPICE estimates. Use when the user wants a KiCad board routed (or partly routed), mentions wend, routing candidates, or wants an agent to help a router through a congested area.
+---
+
+# Routing with wend
+
+KiCad stays the design tool: schematic, placement, net classes, zones and rule areas all live there. `wend` takes over routing only. The loop:
+
+```
+KiCad board ──export──► board.wb ──wend route──► routes ──import──► KiCad board (copy) ──► KiCad DRC
+                                       │  ▲
+                              pause: ask.md  hints
+                                       ▼  │
+                                     you (the agent)
+```
+
+Paths: `W=~/wend` (the project), `B=$W/bridge/kicad_bridge.py`. `wend` is `bazel run //wend:wend --` when built with Rattle, or a binary on PATH.
+
+**Never write to the user's board.** Copy the `.kicad_pcb` and its `.kicad_pro` into a work directory, which must hold the `.kicad_pro` because net classes live there. Import into a new file. Tell the user where it is and let them decide whether to merge it.
+
+## 1. Export
+
+```bash
+mkdir -p work && cp BOARD.kicad_pcb work/board.kicad_pcb && cp BOARD.kicad_pro work/board.kicad_pro
+python3 $B export work/board.kicad_pcb work/board.wb
+```
+
+It prints the net count, the pour nets (not routed), the plane layers (vias only) and the grid. Options worth knowing:
+- `--keep all`: keep existing tracks and route only what is missing. The default `pours` strips the tracks of nets wend will route.
+- `--pitch MM`: the default puts most pads on the grid. A finer pitch is slower but reaches tight pads.
+- `--current NET=AMPS`: widens a net's tracks by IPC-2221.
+- `--pair P,N`: diff pairs named `X_P/X_N` or `X+/X-` are found by themselves.
+- `--match NAME=NET,NET:TOL_MM`: length matching.
+- `--priority CLASS=N`, `--noisy CLASS`, `--quiet CLASS`: routing order and crosstalk spacing.
+- `--thermal pth|all|none`: room for thermal spokes around poured pads.
+- `--route-planes`: allow tracks on full inner pours. This routes more signals, but the tracks cut the plane, and plane-only nets can lose their connection. Run KiCad's DRC and look at that net's unconnected items.
+
+Poured nets such as GND are not routed as wires. A pad on a layer where its net has a zone is joined by the zone. Any other pad gets a short track and a via down to the zone, placed *first*, before the signals. The report shows this as `net GND fanned out: N pads with a via to its zone`.
+
+## 2. Route
+
+```bash
+wend route work/board.wb --out work/r1            # pauses when stuck (default --pause stuck)
+echo $?
+```
+
+| Exit | Meaning | Next |
+|---|---|---|
+| 0 | Every net routed, and the verified checker accepts it | Import |
+| 3 | Paused | Read `work/r1/ask.md`, write hints, resume |
+| 4 | Finished with some nets unrouted. The rest is clean | Import, or resume with hints |
+| 2 | The checker refused the routing (a bug in wend: report it) | Read `report.txt` |
+| 1 | Error (bad file, bad option) | Read the message |
+
+Every run writes `state.ws`, `routes.wr`, `metrics.txt` and `report.txt`. **A route is reported clean only if the verified checker accepts it.** The checker proves clearance between every pair of copper pieces, keepouts and the board edge, drill spacing, and the connectivity of every routed net. That holds whatever the router or your hints did.
+
+If clashes remain when negotiation ends, wend gives up single wires rather than whole nets. A net it cut appears in `report.txt` as `net NAME partial K of M pads joined`. Its kept copper is clean and stays on the board; only the missing pads need a hint, another run or hand routing.
+
+## 3. When it pauses: read ask.md
+
+`ask.md` holds:
+- why it stopped, and the counts of routed, failed and blocked nets;
+- the grid: cell (i, j) is at KiCad `(x0 + i·pitch, y0 + j·pitch)` mm, and the layers by index;
+- the worst nets in detail: status and reason, the nets they clash with, their pads as cells and mm, and a map of each routing layer around the problem;
+- one line for each other problem net;
+- the hints it refused last time, with reasons.
+
+Map symbols:
+
+| Symbol | Meaning |
+|---|---|
+| `.` | free |
+| `#` | blocked (keepout, edge, or too close to fixed copper) |
+| `:` | kept clear around another net's track |
+| lowercase letter | a net's track |
+| UPPERCASE letter | a net's pad area |
+| `*` | via |
+| `!` | clash |
+| `?` | the pads this net must reach |
+
+Large maps are downsampled; the note under each map gives the scale. Zoom in with:
+
+```bash
+wend show work/r1/state.ws --layer B.Cu --box 400,90 660,200 --net NET
+```
+
+### How to think about it
+
+The router is a negotiated-congestion grid router (PathFinder). It is good at many small decisions and bad at global ones. Help where it is bad:
+
+- **A wall.** A keepout, a row of pads or a fixed power trace splits the board, and nets cross it the long way or not at all. Find the gap in the maps and send the net through it with `through NET POINT`. Or move it to the other layer: `prefer NET F.Cu 300` makes F.Cu dearer, so the net prefers the other side.
+- **Two nets fighting over one channel.** Order them with `first A B`, or push one aside with `avoid B * i0,j0 i1,j1 800`.
+- **An escape problem.** Fine-pitch pins under a congested IC each need a short exit and a via. Draw one or two by hand with `lock`, then let the router follow.
+- **A net that matters electrically** (a gate drive, a sense line, a clock) and should take a particular path. Draw it with `lock`. Hand routing beats rules here.
+- **Too many vias.** `vias NET 300`, or `set via_cost 1500`.
+- **Not worth it.** If a net belongs to a pour or should be routed by hand in KiCad, use `skip NET`.
+
+## 4. Write hints and resume
+
+The full list is in `$W/docs/FORMATS.md`. The ones you will use most:
+
+```
+first CON_RX CON_TX
+through CON_RX 430,100,B.Cu                      # a point it must pass
+through CON_RX @43.4,10.4,B.Cu                   # the same point, in KiCad mm
+lock GHA @37.86,39.62,F.Cu @39.0,39.62,F.Cu @39.0,39.62,B.Cu @45.0,45.62,B.Cu
+#        corner points: 45° then straight between them; same i,j on two layers = a via
+avoid * F.Cu 300,120 340,160 600
+prefer I_A B.Cu 60
+vias SWDIO 300
+skip USB_CC2
+set iters 60
+finish                                           # stop negotiating and keep what is clean
+```
+
+```bash
+wend resume work/r1/state.ws --hints work/h1.txt --out work/r2
+```
+
+- Write a new hint file for each round, and use a new `--out` each time so earlier rounds stay to compare against.
+- `lock` checks your wire against fixed copper before it accepts it.
+- Other nets are ripped up around a locked wire.
+- A refused hint never stops the run. Look for it under "Hints that were refused" in the next ask.md.
+- Stop when the remaining nets are better routed by hand in KiCad, or after the user's budget. Usually a few rounds are enough. Then `finish`.
+
+## 5. Back to KiCad, and check
+
+```bash
+python3 $B import work/board.kicad_pcb work/rN/routes.wr work/routed.kicad_pcb --map work/board.wb.json
+cp work/board.kicad_pro work/routed.kicad_pro
+python3 $B drc work/routed.kicad_pcb
+```
+
+The import removes the tracks the export stripped, adds the routes and refills zones. KiCad's DRC is the second opinion. Any clearance or hole error is a disagreement with the checker, and therefore a bug in wend or the bridge, so report it. Expect warnings about libraries and the unconnected items of nets left unrouted.
+
+## 6. Candidates (optional)
+
+Use these when the user wants alternatives to compare, such as signal integrity or via count:
+
+```bash
+wend candidates work/board.wb --out work/cands --keep 3 --tries 6
+python3 $B spice-eval work/cands/cand-* --board work/board.kicad_pcb --map work/board.wb.json
+```
+
+- `candidates` routes several variants: seed, via cost, and preferred directions.
+- It keeps only those not beaten on every score (unrouted nets, length, vias, crosstalk, skew).
+- Of those, it keeps at most `--keep` that differ most from each other. Near-copies count as one.
+- `work/cands/candidates.md` compares them.
+- `spice-eval` estimates each net's R, L and C from length, width and stackup (Hammerstad–Jensen microstrip and stripline) and the coupling between neighbours. It then runs ngspice for delay and crosstalk on the longest and most coupled nets.
+
+These are estimates for **ranking**, not a field solver. Say so when you report them. Any candidate can be resumed with hints like a paused run: `wend resume work/cands/cand-2/state.ws …`.
+
+## Reporting to the user
+
+Give them:
+- the routed count (for example "87 of 103 nets");
+- the checker's verdict;
+- KiCad's DRC summary;
+- the nets left and why;
+- the path of the routed copy;
+- what you steered by hand and why.
+
+Never call a board done while nets are unrouted.
