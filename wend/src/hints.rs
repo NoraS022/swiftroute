@@ -73,6 +73,11 @@ impl Hints {
     pub fn layer_pct(&self, net: u32, l: usize) -> u64 {
         let mut p = 100;
         for &(n, layer, pct) in &self.prefer {
+            if n == 0 && layer == l {
+                p = pct;
+            }
+        }
+        for &(n, layer, pct) in &self.prefer {
             if n == net && layer == l {
                 p = pct;
             }
@@ -315,7 +320,8 @@ fn one(h: &mut Hints, b: &Board, g: &Grid, line: &Line) -> Result<(), String> {
         });
     } else if is(k, "prefer") {
         need(line, 4)?;
-        let n = net(b, &w[1])?;
+        // `*` (kept as net 0) applies to every net; a named net's own line wins over it.
+        let n = if is(&w[1], "*") { 0 } else { net(b, &w[1])? };
         let l = layer_or_all(b, &w[2])?;
         let pct = nat(&w[3])?;
         if l < 0 {
@@ -346,9 +352,9 @@ fn one(h: &mut Hints, b: &Board, g: &Grid, line: &Line) -> Result<(), String> {
     } else if is(k, "set") {
         need(line, 3)?;
         let key = string(&w[1]);
-        let known: [&str; 15] = [
+        let known: [&str; 16] = [
             "via_cost", "wrong_dir", "iters", "max_iters", "stall", "stall_limit", "pres", "pres_growth", "hist_step", "seed",
-            "noise_cost", "rip_rounds", "rip_victims", "incremental", "local_iters",
+            "noise_cost", "rip_rounds", "rip_victims", "incremental", "local_iters", "via_trim",
         ];
         let mut ok = false;
         let mut q = 0;

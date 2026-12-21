@@ -40,6 +40,9 @@ item NET LAYERS X Y HW HH R CLR
                               fixed copper that need not be connected: kept tracks, pour pads,
                               thermal rings, net-tie bridges; NET 0 is a keepout for everyone
 hole X Y R                    a drilled hole (pad or via drill)
+guard LAYERS X Y HW HH         a pour's filled area: no track of another net on these layers;
+                              vias may pass (the pour fills around them). The router alone
+                              obeys it; it is not copper and the checker doesn't see it
 keepout LAYERS X Y HW HH [novia]
                               no copper on these layers in the box; novia also bans vias
 ```
@@ -107,7 +110,7 @@ lock NET P P ...              draw a wire through corner points: 45° first, the
 through NET P ...             make NET pass these points, in order; the router fills the rest
 block L|* i0,j0 i1,j1         no new copper in the box
 avoid NET|* L|* i0,j0 i1,j1 COST   extra cost per cell (200–2000 is a useful range)
-prefer NET L PERCENT          layer cost for NET (50 cheaper, 300 dearer)
+prefer NET|* L PERCENT        layer cost for NET, or every net (50 cheaper, 300 dearer)
 vias NET PERCENT              via cost for NET
 first NET ...                 route these first, in this order
 skip NET                      leave NET unrouted (for a pour, or for later)
@@ -115,7 +118,7 @@ unlock NET                    forget NET's locked wires
 rip NET                       reroute NET from scratch
 set KEY VALUE                 seed, via_cost, wrong_dir, pres, pres_growth, hist_step,
                               iters, stall, noise_cost, rip_rounds, rip_victims,
-                              incremental, local_iters
+                              incremental, local_iters, via_trim
 finish                        stop negotiating; legalise and keep what routes cleanly
 ```
 

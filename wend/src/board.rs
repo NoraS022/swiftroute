@@ -79,6 +79,10 @@ pub struct Board {
     pub fixed: Vec<Item>,
     pub terminals: Vec<Terminal>,
     pub groups: Vec<Group>,
+    /// Pour guards: (layers, x, y, hw, hh) boxes where no new track may run, so that no track
+    /// splits a pour. Vias may pass through: a pour fills around a via. The router alone obeys
+    /// them; they are not copper, so the checker does not see them.
+    pub guards: Vec<(u32, u64, u64, u64, u64)>,
 }
 
 impl Board {
@@ -188,6 +192,7 @@ pub fn load(path: &str) -> Result<Board, String> {
         fixed: Vec::new(),
         terminals: Vec::new(),
         groups: Vec::new(),
+        guards: Vec::new(),
     };
     b.nets.push(Net { name: String::from("(keepout)"), class: 0, pair: 0, follower: false, pour: false, zones: 0 });
     let mut grid_given = false;
@@ -391,6 +396,8 @@ pub fn load(path: &str) -> Result<Board, String> {
                 clr: b.hole_clearance,
             };
             b.fixed.push(hole);
+        } else if is(w, "guard") {
+            b.guards.push((num(line, 1)? as u32, num(line, 2)?, num(line, 3)?, num(line, 4)?, num(line, 5)?));
         } else if is(w, "keepout") {
             let mut layers = num(line, 1)? as u32;
             if line.words.len() > 6 && is(&line.words[6], "novia") {

@@ -13,8 +13,15 @@ Export options:
     --keep pours|all|none  which existing tracks and vias stay (default pours: those of nets that
                          wend doesn't route); `all` keeps every track and routes what is missing
     --route-planes       allow tracks on plane layers (inner layers a single pour covers)
-    --thermal pth|all|none  keep other nets out of the room the thermal spokes of poured pads need:
-                         through-hole pads only (default), all pads (costly on dense boards), none
+    --guard-pours auto|all|none  keep other nets' tracks off the filled copper of poured nets, so
+                         no track splits a pour; vias may pass (default auto: every poured net
+                         but ground, the one with the most zone area)
+    --trust-zones all|planes  which zones join a poured net's pads (default all). With planes only
+                         inner planes do; pads on outer pours still get a via down, since tracks
+                         may chop an outer pour
+    --thermal pth|roomy|all|none  keep other nets out of the room the thermal spokes of poured pads
+                         need: through-hole pads only (default); roomy, also SMD pads with no
+                         other net's pad close by; all pads (blocks fine-pitch parts); none
     --pour NET           treat NET as connected by a pour (repeatable); nets with zones already are
     --route NET          route NET even though it has a zone (repeatable)
     --priority CLASS=N   routing priority of a net class (higher first)
@@ -338,6 +345,7 @@ def export(args):
             k = layers.index(lid) if lid in layers else -1
             if 0 < k < nl - 1 and bb.GetWidth() * bb.GetHeight() >= 0.6 * board_area:
                 plane_layers.add(k)
+    inner_planes = set(plane_layers)
     if args.route_planes:
         plane_layers = set()
     pours = (zoned | set(args.pour)) - set(args.route)
@@ -409,7 +417,9 @@ def export(args):
         if z.GetIsRuleArea() or z.GetNetCode() <= 0 or z.GetNetname() not in pours or z.GetNetname() not in ids:
             continue
         for lid in z.GetLayerSet().CuStack():
-            if lid in layers:
+            # Under `--trust-zones planes` only an inner plane joins pads: an outer pour is a fill
+            # that tracks may chop, so its pads still get a via down to a plane.
+            if lid in layers and (args.trust_zones == "all" or layers.index(lid) in inner_planes):
                 zone_layers.setdefault(z.GetNetname(), set()).add(names[layers.index(lid)])
     for n in sorted(zone_layers):
         for ln in sorted(zone_layers[n]):
@@ -438,6 +448,13 @@ def export(args):
     # Islands: with --keep all, pads joined by kept copper are one terminal.
     island_of = {}
     if args.keep == "all":
+        if args.trust_zones == "planes":
+            # An outer pour joins nothing under `planes`: unfill it, or its fill (from a pour
+            # added before routing) would join every pad on that layer into one island.
+            for z in board.Zones():
+                if not z.GetIsRuleArea() and any(lid in layers and layers.index(lid) not in inner_planes for lid in z.GetLayerSet().CuStack()):
+                    z.UnFill()
+            board.BuildConnectivity()
         conn = board.GetConnectivity()
         for p in pads:
             if p.GetNetCode() > 0:
@@ -512,6 +529,40 @@ def export(args):
                 hc = ds.m_HoleClearance
                 o.add("keepout", 0, lx(cx), ly(cy), (x1 - x0 + 1) // 2 + hc, (y1 - y0 + 1) // 2 + hc, "novia")
 
+    # Guarded pours: a pour of a power net is copper the board relies on, and a signal track through
+    # it splits it (found on BLDC: a track cut the F.Cu VBUS pour in two). Fill the zones in memory
+    # and write each guarded pour's filled area as `guard` boxes: no track of another net may run
+    # there, but a via may pass through (the pour fills around it; on BLDC a +13V pad boxed in on
+    # F.Cu had no other way out). Guards are not copper, so the checker doesn't see them. The fill
+    # already leaves room around other nets' pads. Ground, the poured net with the most zone area,
+    # is meant to flow around tracks and is left unguarded under `auto`.
+    if args.guard_pours != "none" and pours:
+        area = {}
+        for z in board.Zones():
+            if not z.GetIsRuleArea() and z.GetNetCode() > 0 and z.GetNetname() in pours:
+                area[z.GetNetname()] = area.get(z.GetNetname(), 0) + z.Outline().Area()
+        ground = max(area, key=area.get) if area else None
+        guarded = {n for n in area if args.guard_pours == "all" or n != ground}
+        if guarded:
+            pcbnew.ZONE_FILLER(board).Fill(board.Zones())
+        count = 0
+        for z in board.Zones():
+            net = z.GetNetname()
+            if z.GetIsRuleArea() or net not in guarded or net not in ids:
+                continue
+            for lid in z.GetLayerSet().CuStack():
+                if lid not in layers:
+                    continue
+                poly = z.GetFilledPolysList(lid)
+                if poly.OutlineCount() == 0:
+                    continue
+                for (x0, y0, x1, y1) in polygon_rects(poly, step_g):
+                    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+                    o.add("guard", 1 << layers.index(lid), lx(cx), ly(cy), (x1 - x0 + 1) // 2, (y1 - y0 + 1) // 2)
+                    count += 1
+        mapping["guarded_pours"] = sorted(guarded)
+        mapping["guard_items"] = count
+
     # Thermal reliefs: a pad of a poured net connects to its zone through spokes, which need room.
     # Reserve a ring of the pad's own net around it, as wide as the zone's thermal gap plus a spoke,
     # on each layer where the net has a zone; other nets then keep their clearance from the ring.
@@ -524,9 +575,30 @@ def export(args):
                 if lid in layers:
                     zone_of.setdefault((z.GetNetname(), layers.index(lid)), z)
         rings = 0
+        # `roomy`: SMD pads get a ring too, unless another net's pad is so close that the ring would
+        # take its way in (on Agent Bud, rings on every small ground pad blocked 19 fine-pitch nets).
+        boxes = {}
+        for q in pads:
+            bq = q.GetBoundingBox()
+            for k2, lid2 in enumerate(layers):
+                if q.IsOnLayer(lid2):
+                    boxes.setdefault(k2, []).append((q.GetNetname(), bq.GetLeft(), bq.GetTop(), bq.GetRight(), bq.GetBottom()))
+
+        def crowded(p, k, need):
+            bp = p.GetBoundingBox()
+            for (n2, l2, t2, r2, b2) in boxes.get(k, []):
+                if n2 == p.GetNetname():
+                    continue
+                dx = max(0, l2 - bp.GetRight(), bp.GetLeft() - r2)
+                dy = max(0, t2 - bp.GetBottom(), bp.GetTop() - b2)
+                if dx * dx + dy * dy < need * need:
+                    return True
+            return False
+
         for p in pads:
             net = p.GetNetname() if p.GetNetCode() > 0 else ""
-            if net not in pours or (args.thermal == "pth" and p.GetAttribute() != pcbnew.PAD_ATTRIB_PTH):
+            pth = p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH
+            if net not in pours or (args.thermal == "pth" and not pth):
                 continue
             for k, lid in enumerate(layers):
                 z = zone_of.get((net, k))
@@ -535,6 +607,8 @@ def export(args):
                 if z.GetPadConnection() == pcbnew.ZONE_CONNECTION_FULL:
                     continue
                 grow = z.GetThermalReliefGap() + z.GetThermalReliefSpokeWidth()
+                if args.thermal == "roomy" and not pth and crowded(p, k, 2 * grow + ds.m_MinClearance + 2 * pitch):
+                    continue
                 hw, hh, r = pad_shape(p, lid)
                 pos = p.GetPosition()
                 o.add("item", ids[net], 1 << k, lx(pos.x), ly(pos.y), hw, hh, r + grow, ds.m_MinClearance)
@@ -913,7 +987,9 @@ def main():
     e.add_argument("--pitch", type=float)
     e.add_argument("--keep", choices=["pours", "all", "none"], default="pours")
     e.add_argument("--route-planes", action="store_true")
-    e.add_argument("--thermal", choices=["pth", "all", "none"], default="pth")
+    e.add_argument("--thermal", choices=["pth", "roomy", "all", "none"], default="pth")
+    e.add_argument("--guard-pours", choices=["auto", "all", "none"], default="auto")
+    e.add_argument("--trust-zones", choices=["all", "planes"], default="all")
     e.add_argument("--pour", action="append", default=[])
     e.add_argument("--route", action="append", default=[])
     e.add_argument("--priority", action="append", default=[])

@@ -168,3 +168,70 @@ All of these ran on the same BLDC export, several at a time on the 14-core machi
 | Best of 4 seeds, `--tries 4` (old history step) | 1–4 | best 5 nets unrouted, against 5–8 | | 330–557 s on 4 threads | |
 
 Adopted: branch-only rerouting, history step 100 and `--tries`. Local negotiation stays in, but it didn't change these results.
+
+## Complete routes, 2026-12-21
+
+### BLDC: 112 of 112 nets, no DRC errors
+
+BLDC has two ground planes, In1 and In2. The board as shipped runs 1,102 mm of tracks on In2, and its README says spare GPIOs were left unconnected for lack of room. So the plane layers are routable. This run lets wend use them but keeps In1 nearly whole:
+
+```
+python3 bridge/kicad_bridge.py export board.kicad_pcb board.wb --route-planes      # guards pours (default auto)
+wend route board.wb --out out --pause never --tries 4 --hints in1.txt          # in1.txt: prefer * In1.Cu 10000
+```
+
+| | wend, this run | wend v0.2.0 | Freerouting 2.4.1 |
+|---|---|---|---|
+| Nets complete (KiCad) | **112 / 112** | 105 / 112 | 75 / 112 |
+| Unconnected items | **0** | 8 | 46 |
+| DRC errors | **0** | 0 | 20 |
+| New vias | 231 | 197 | 104 |
+| Track length | 2,774 mm | | |
+| Copper per layer | F 916, B 918, In2 924, **In1 15 mm** | | |
+| Route time, wall | 166 s (4 seeds on 4 threads; seed 1 alone 76 s) | 565 s | 1,428 s |
+| Route peak / mean memory | 1,295 / 1,037 MB (4 threads) | 302 MB | 2.35 GB |
+| Cores used, mean | 2.65 | 1 | 1.2 |
+
+Seeds 2 to 4 left 1, 1 and 2 nets unrouted; `--tries` keeps the best one.
+
+Three changes got it there:
+
+- **Pour guards that vias can pass.** `--guard-pours` used to give each guarded pour's fill to its net as copper, which kept other nets' vias out too. One +13V pad was then boxed in on F.Cu with no way down. Guards are now `guard` lines: no track of another net may run there, but a via may pass, and the pour fills around it. The checker doesn't see guards, since they aren't copper.
+- **A price on In1** (`prefer * In1.Cu 10000`, a hint for every net): In1 carries 15 mm of track, against 561 mm when it was free.
+- **Four seeds.**
+
+### Agent Bud: ground complete, 127 of 131 nets
+
+Agent Bud's finishing step pours ground on F.Cu, B.Cu and In4.Cu after routing. Tracks routed without those pours in mind chopped them into islands, and squeezed thermal spokes. So the pours now go on before export:
+
+```
+python3 tools/ab_finish.py placed.kicad_pcb board.kicad_pcb                 # the project's pours, added first
+python3 bridge/kicad_bridge.py export board.kicad_pcb board.wb --keep all --route-planes \
+        --trust-zones planes --thermal roomy
+wend route board.wb --out out --pause never --hints in4.txt                 # prefer * In4.Cu 10000
+```
+
+- `--trust-zones planes` counts only inner planes as joining a poured net's pads. Each ground pad on F.Cu or B.Cu then gets a via down to In2 or In4, and no outer pour island is left on its own.
+- `--thermal roomy` reserves spoke room around SMD ground pads, except where another net's pad is close.
+
+The bridge also had a bug, found here and fixed: with `--keep all` it grouped pads joined by copper into one terminal, and a pour filled before export joined every ground pad on its layer. The router then saw no pad needing a via, and 77 ground pieces were left unconnected.
+
+| | Nets complete | Unconnected | DRC errors |
+|---|---|---|---|
+| wend v0.2.0, In2 open, finish pours after | 129 / 131 | 2 | 27 starved thermals |
+| wend, pours before export (this run) | 127 / 131, **GND complete** | 4 | 23 starved thermals |
+| Freerouting, finish pours after | 109 / 131 | 26 | 3 clearance, 3 starved thermals |
+
+The four nets left (SW_0V9, VBAT, VBUS, VDD_CPU) all end at one tight cluster: the 0.4 mm-pitch U6 chip-scale package, with L2 and U11 beside it and the J5 camera connector under it on B.Cu. Their classes ask for 0.15 and 0.3 mm tracks. Route time was 802 s on one thread, with 441 MB peak memory.
+
+### Via trimming, BLDC
+
+The complete BLDC route above, seed 1 only, with the new trimming pass (one thread each, capped at 1 GB):
+
+| Via price in the trim | Vias | Track | Nets complete | Unconnected | DRC errors | Trim time | Route time | Peak memory |
+|---|---|---|---|---|---|---|---|---|
+| no trim | 231 | 2,774 mm | 112 / 112 | 0 | 0 | – | 76 s | about 350 MB |
+| 4× | 207 | 2,814 mm | 112 / 112 | 0 | 0 | 6.1 s | 63 s | 318 MB |
+| 8× (now the default) | **200** | 2,857 mm | 112 / 112 | 0 | 0 | 7.1 s | 65 s | 315 MB |
+
+Freerouting made 104 new vias here but completed only 75 nets.

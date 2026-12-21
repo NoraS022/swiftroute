@@ -78,6 +78,9 @@ pub struct Params {
     /// Rip-up repair: iterations of the local negotiation among a stuck net and the nets it
     /// crosses (0: refit the ripped nets through free room only).
     pub local_iters: u32,
+    /// Via trimming after the repairs: each complete net is routed again alone, other nets as
+    /// walls, with vias this many times dearer, and kept if it needs fewer vias. 0 turns it off.
+    pub via_trim: u64,
 }
 
 impl Params {
@@ -98,6 +101,7 @@ impl Params {
             rip_victims: 3,
             incremental: 1,
             local_iters: 30,
+            via_trim: 8,
         }
     }
 }
@@ -339,6 +343,41 @@ impl Router {
 
     /// Hints that change the maps: blocked regions and cost regions.
     fn apply_static_hints(&mut self) {
+        // Pour guards: block the cells whose centres lie inside a guard box, on its layers, for
+        // tracks. A via may still pass through such a cell's layer without ending there.
+        let mut k = 0;
+        while k < self.b.guards.len() {
+            let (layers, x, y, hw, hh) = self.b.guards[k];
+            let (x0, y0) = self.b.grid0;
+            let p = self.g.pitch;
+            if x + hw >= x0 && y + hh >= y0 {
+                let lo_x = if x >= hw + x0 { (x - hw - x0 + p - 1) / p } else { 0 };
+                let lo_y = if y >= hh + y0 { (y - hh - y0 + p - 1) / p } else { 0 };
+                let hi_x = (x + hw - x0) / p;
+                let hi_y = (y + hh - y0) / p;
+                let mut l = 0;
+                while l < self.g.nl {
+                    if layers & (1u32 << l) != 0 {
+                        let mut j = lo_y as usize;
+                        while j <= hi_y as usize && j < self.g.ny {
+                            let mut i = lo_x as usize;
+                            while i <= hi_x as usize && i < self.g.nx {
+                                let at = self.g.at(i, j, l);
+                                let mut c = 0;
+                                while c < self.maps.allow.len() {
+                                    self.maps.allow[c][at] = BLOCK;
+                                    c += 1;
+                                }
+                                i += 1;
+                            }
+                            j += 1;
+                        }
+                    }
+                    l += 1;
+                }
+            }
+            k += 1;
+        }
         let mut k = 0;
         while k < self.hints.blocks.len() {
             let (layer, i0, j0, i1, j1) = self.hints.blocks[k];
@@ -1965,6 +2004,94 @@ impl Router {
         }
         self.hard = false;
         report
+    }
+
+    /// Via trimming: each complete net, other nets standing as walls, is routed again with vias
+    /// `factor` times dearer. The new copper stays only if it joins every pad, clashes with
+    /// nothing, has fewer vias, and is at most twice as long plus 10 mm. A net that moved frees
+    /// room, so the pass runs until a round saves nothing, at most `rounds` times. Fan-outs (their
+    /// vias reach the plane), pair members, length-matched nets and nets with waypoints are left
+    /// alone.
+    pub fn trim_vias(&mut self, order: &Vec<usize>, factor: u64, rounds: u32) -> Vec<String> {
+        let mut report = Vec::new();
+        if factor == 0 {
+            return report;
+        }
+        let old_cost = self.p.via_cost;
+        self.p.via_cost = old_cost.saturating_mul(factor);
+        self.hard = true;
+        let mut saved = 0usize;
+        let mut moved = 0usize;
+        let mut round = 0;
+        while round < rounds {
+            round += 1;
+            let mut this_round = 0usize;
+            for &n in order {
+                if !self.may_trim(n) {
+                    continue;
+                }
+                let before = self.vias(n).len();
+                if before == 0 {
+                    continue;
+                }
+                let len0 = self.length(n).total;
+                let old = self.nets[n].wires.clone();
+                let why = self.nets[n].why.clone();
+                self.rip(n);
+                self.remove_claims(n);
+                let ok = self.route_net(n);
+                self.add_claims(n);
+                let good = ok
+                    && self.joins_all(n)
+                    && self.clashes(n).is_empty()
+                    && self.vias(n).len() < before
+                    && self.length(n).total <= 2 * len0 + 10_000_000;
+                if good {
+                    this_round += before - self.vias(n).len();
+                    moved += 1;
+                } else {
+                    self.remove_claims(n);
+                    self.nets[n].wires = old;
+                    self.add_claims(n);
+                }
+                self.nets[n].status = ROUTED;
+                self.nets[n].why = why;
+            }
+            saved += this_round;
+            if this_round == 0 {
+                break;
+            }
+        }
+        self.hard = false;
+        self.p.via_cost = old_cost;
+        if saved > 0 {
+            report.push(format!("trimmed {} vias by routing {} nets again with dearer vias", saved, moved));
+        }
+        report
+    }
+
+    /// Whether via trimming may reroute a net: complete, routable, not a fan-out, not in a pair
+    /// or a length group, no waypoints.
+    fn may_trim(&self, n: usize) -> bool {
+        if self.nets[n].status != ROUTED || !self.joins_all(n) || !self.routable(n) {
+            return false;
+        }
+        if self.is_fanout(n) || self.nets[n].terms.len() < 2 || self.b.nets[n].pair != 0 {
+            return false;
+        }
+        for g in &self.b.groups {
+            for &m in &g.nets {
+                if m as usize == n {
+                    return false;
+                }
+            }
+        }
+        for &(m, _) in &self.hints.waypoints {
+            if m as usize == n {
+                return false;
+            }
+        }
+        true
     }
 
     /// Pads joined, and whether all are, for a net as it stands.
