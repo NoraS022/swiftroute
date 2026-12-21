@@ -101,6 +101,10 @@ fn set_param(p: &mut Params, key: &[u8], v: u64) {
         p.rip_rounds = v as u32;
     } else if is(key, "rip_victims") {
         p.rip_victims = v as u32;
+    } else if is(key, "incremental") {
+        p.incremental = v as u32;
+    } else if is(key, "local_iters") {
+        p.local_iters = v as u32;
     }
 }
 

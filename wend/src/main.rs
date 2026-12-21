@@ -19,10 +19,12 @@ mod verify;
 
 use hints::Hints;
 use route::{Params, Router};
+use std::time::Instant;
 
 const HELP: &str = "wend: a small PCB router for agents, with a verified checker.
 
   wend route BOARD.wb [--out DIR] [--hints FILE] [--pause stuck|always|never] [--set KEY=N]...
+                   [--tries N]     N seeds at once on N threads; keeps the best
   wend resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
   wend candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
   wend check STATE.ws              the verified verdict, recomputed
@@ -34,7 +36,7 @@ Writes into DIR (default `out`): state.ws, routes.wr, metrics.txt, report.txt, a
 when it pauses. Exit 0 done; 3 paused (read DIR/ask.md, write hints, resume); 4 done with
 nets left unrouted; 2 the checker refused; 1 error.
 
-Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost rip_rounds rip_victims.
+Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost rip_rounds rip_victims incremental local_iters.
 ";
 
 const DONE: i32 = 0;
@@ -70,7 +72,7 @@ fn options(args: &Vec<String>) -> Result<Options, String> {
         hints: None,
         pause: Pause::Stuck,
         sets: Vec::new(),
-        tries: 6,
+        tries: 0,
         keep: 3,
         layer: None,
         boxed: None,
@@ -184,9 +186,9 @@ fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)
 }
 
 /// The keys `--set` takes, as `apply_sets` reads them.
-const SET_KEYS: [&str; 13] = [
+const SET_KEYS: [&str; 15] = [
     "seed", "via_cost", "wrong_dir", "pres", "pres_growth", "hist_step", "iters", "max_iters", "stall", "stall_limit", "noise_cost",
-    "rip_rounds", "rip_victims",
+    "rip_rounds", "rip_victims", "incremental", "local_iters",
 ];
 
 fn check_sets(sets: &Vec<(String, u64)>) -> Result<(), String> {
@@ -229,6 +231,10 @@ fn apply_sets(p: &mut Params, sets: &Vec<(String, u64)>) {
             p.rip_rounds = v as u32;
         } else if text::same(k, "rip_victims") {
             p.rip_victims = v as u32;
+        } else if text::same(k, "incremental") {
+            p.incremental = v as u32;
+        } else if text::same(k, "local_iters") {
+            p.local_iters = v as u32;
         }
     }
 }
@@ -250,12 +256,21 @@ struct Outcome {
     report: Vec<String>,
 }
 
+/// Adds the time since `clock` to `times` under `name`, and restarts the clock.
+fn lap(clock: &mut Instant, times: &mut Vec<(String, u64)>, name: &str) {
+    let t = clock.elapsed().as_millis() as u64;
+    times.push((String::from(name), t));
+    *clock = Instant::now();
+}
+
 /// Negotiates, legalises, has the checker judge the result, and tunes lengths. Returns early with
 /// PAUSED when negotiation stalls and an agent should look.
 fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String) -> Outcome {
     let order = r.order();
     let budget = r.iter + r.p.max_iters;
     let mut report = Vec::new();
+    let mut clock = Instant::now();
+    let iter0 = r.iter;
     if !r.hints.finish {
         r.since_best = 0;
         r.best = usize::MAX;
@@ -308,15 +323,21 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
             report.push(format!("negotiated {} iterations; no net clashes", r.iter - first_iter));
         }
     }
+    let mut times: Vec<(String, u64)> = Vec::new();
+    lap(&mut clock, &mut times, "negotiate");
     let mut cut = r.legalize(&order);
     report.append(&mut cut);
+    lap(&mut clock, &mut times, "legalise");
     let mut fixed = r.repair(&order);
     report.append(&mut fixed);
+    lap(&mut clock, &mut times, "repair");
     let mut ripped = r.rip_repair(&order, r.p.rip_rounds, r.p.rip_victims as usize);
     report.append(&mut ripped);
+    lap(&mut clock, &mut times, "rip-up");
     let mut groups = r.match_lengths();
     report.append(&mut groups);
     // The checker decides. If it refuses, give up the nets it names and ask again.
+    lap(&mut clock, &mut times, "tune");
     let mut verdict = r.verdict();
     let mut rounds = 0;
     while !verdict.clean && rounds < 50 {
@@ -356,6 +377,17 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
         }
         verdict = r.verdict();
     }
+    lap(&mut clock, &mut times, "check");
+    let mut total = 0u64;
+    for (_, t) in &times {
+        total += *t;
+    }
+    let iters = (r.iter - iter0) as u64;
+    for (name, t) in &times {
+        let each = if name == "negotiate" && iters > 0 { format!(" ({} iterations, {} ms each)", iters, *t / iters) } else { String::new() };
+        report.push(format!("time {} {} ms{}", name, t, each));
+    }
+    report.push(format!("time total {} ms", total));
     if !verdict.clean {
         return Outcome { code: REFUSED, verdict, report };
     }
@@ -455,7 +487,102 @@ fn finish(r: &mut Router, o: &Options) -> Result<i32, String> {
     let mut problems = Vec::new();
     let mut why = String::new();
     let out = run(r, o.pause, &mut problems, &mut why);
-    write_outputs(r, &out, &o.out, &problems, &why)?;
+    conclude(r, out, &problems, &why, o)
+}
+
+/// How good a finished run is, smaller better: refused last, then nets left unrouted, pads left
+/// unreached, vias, length.
+fn score(r: &Router, out: &Outcome) -> (u64, u64, u64, u64, u64) {
+    let mut unrouted = 0;
+    let mut pads = 0;
+    let mut vias = 0;
+    let mut length = 0;
+    let mut n = 1;
+    while n < r.nets.len() {
+        let s = r.nets[n].status;
+        if s != route::SINGLE && s != route::SKIPPED && (s != route::ROUTED || !out.verdict.connected[n]) {
+            unrouted += 1;
+            pads += if s == route::ROUTED { r.unreached(n).len() as u64 } else { r.nets[n].terms.len() as u64 };
+        }
+        let len = r.length(n);
+        length += len.total;
+        vias += len.vias as u64;
+        n += 1;
+    }
+    (if out.verdict.clean { 0 } else { 1 }, unrouted, pads, vias, length)
+}
+
+/// `route --tries N`: routes with N seeds on N threads, one router each, and keeps the best.
+fn route_tries(o: &Options) -> Result<i32, String> {
+    let mut base = 1;
+    for (k, v) in &o.sets {
+        if text::same(k, "seed") {
+            base = *v;
+        }
+    }
+    let mut handles = Vec::new();
+    let mut k = 0;
+    while k < o.tries {
+        let path = o.words[1].clone();
+        let hints = o.hints.clone();
+        let mut sets = o.sets.clone();
+        sets.push((String::from("seed"), base + k as u64));
+        let pause = o.pause;
+        handles.push(std::thread::spawn(move || -> Result<(Router, Outcome, Vec<usize>, String), String> {
+            let mut r = fresh(&path, &hints, &sets)?;
+            let mut problems = Vec::new();
+            let mut why = String::new();
+            let out = run(&mut r, pause, &mut problems, &mut why);
+            Ok((r, out, problems, why))
+        }));
+        k += 1;
+    }
+    let mut best: Option<(Router, Outcome, Vec<usize>, String)> = None;
+    let mut best_score = (0, 0, 0, 0, 0);
+    let mut lines = Vec::new();
+    let mut k = 0;
+    for h in handles {
+        let got = match h.join() {
+            Ok(x) => x?,
+            Err(_) => return Err(String::from("a routing thread panicked")),
+        };
+        let sc = score(&got.0, &got.1);
+        lines.push(format!(
+            "try {} seed {}: {} nets unrouted, {} pads unreached, {} vias{}",
+            k + 1,
+            base + k as u64,
+            sc.1,
+            sc.2,
+            sc.3,
+            if sc.0 != 0 { ", refused by the checker" } else { "" }
+        ));
+        let better = match &best {
+            None => true,
+            Some(_) => sc < best_score,
+        };
+        if better {
+            best_score = sc;
+            best = Some(got);
+        }
+        k += 1;
+    }
+    let (mut r, mut out, problems, why) = match best {
+        Some(b) => b,
+        None => return Err(String::from("--tries needs at least 1")),
+    };
+    for l in &lines {
+        println!("{}", l);
+    }
+    lines.push(format!("kept seed {} of {} tries", r.p.seed, o.tries));
+    let mut head = lines;
+    head.append(&mut out.report);
+    out.report = head;
+    conclude(&mut r, out, &problems, &why, o)
+}
+
+/// Writes a finished run's outputs and prints its outcome.
+fn conclude(r: &mut Router, out: Outcome, problems: &Vec<usize>, why: &str, o: &Options) -> Result<i32, String> {
+    write_outputs(r, &out, &o.out, problems, why)?;
     println!("{}", verdict_line(r, &out.verdict));
     println!("{}", r.summary_line());
     match out.code {
@@ -515,7 +642,8 @@ fn candidates(o: &Options) -> Result<i32, String> {
     let variants: [(u64, u64, u8); 8] = [(1, 800, 0), (7, 800, 0), (1, 300, 0), (1, 2000, 0), (1, 800, 1), (13, 800, 2), (29, 500, 0), (41, 1200, 1)];
     let mut all: Vec<Candidate> = Vec::new();
     let mut t = 0;
-    while t < o.tries as usize && t < variants.len() {
+    let tries = if o.tries == 0 { 6 } else { o.tries };
+    while t < tries as usize && t < variants.len() {
         let (seed, via, dir) = variants[t];
         let mut sets = o.sets.clone();
         sets.push((String::from("seed"), seed));
@@ -641,7 +769,7 @@ fn candidates(o: &Options) -> Result<i32, String> {
         }
     }
     let mut md = String::from("# wend candidates\n\n");
-    md.push_str(&format!("From `{}`: {} tries, {} clean, {} on the Pareto front (unrouted, length, vias, crosstalk), {} kept.\n\n", src, o.tries, all.len(), front.len(), chosen.len()));
+    md.push_str(&format!("From `{}`: {} tries, {} clean, {} on the Pareto front (unrouted, length, vias, crosstalk), {} kept.\n\n", src, tries, all.len(), front.len(), chosen.len()));
     md.push_str("| name | variant | unrouted | length mm | vias | noisy-quiet coupling mm | verdict |\n|---|---|---|---|---|---|---|\n");
     let mut k = 0;
     while k < chosen.len() {
@@ -710,6 +838,9 @@ fn main_inner(args: Vec<String>) -> Result<i32, String> {
     if text::same(&cmd, "route") {
         if o.words.len() < 2 {
             return Err(String::from("route needs a board file"));
+        }
+        if o.tries > 1 {
+            return route_tries(&o);
         }
         let mut r = fresh(&o.words[1], &o.hints, &o.sets)?;
         finish(&mut r, &o)

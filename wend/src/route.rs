@@ -72,6 +72,12 @@ pub struct Params {
     /// Rip-up repair: rounds over the incomplete nets, and how many nets one try may rip.
     pub rip_rounds: u32,
     pub rip_victims: u32,
+    /// 1: a routed net that clashes reroutes only its clashing wires and what hangs off them, as
+    /// Freerouting reroutes connections; 0: the whole net, as PathFinder does.
+    pub incremental: u32,
+    /// Rip-up repair: iterations of the local negotiation among a stuck net and the nets it
+    /// crosses (0: refit the ripped nets through free room only).
+    pub local_iters: u32,
 }
 
 impl Params {
@@ -82,7 +88,7 @@ impl Params {
             wrong_dir: 60,
             pres: 50,
             pres_growth: 120,
-            hist_step: 30,
+            hist_step: 100,
             max_iters: 200,
             stall_limit: 60,
             noise_cost: 40,
@@ -90,6 +96,8 @@ impl Params {
             dir_mode: 0,
             rip_rounds: 3,
             rip_victims: 3,
+            incremental: 1,
+            local_iters: 30,
         }
     }
 }
@@ -123,6 +131,10 @@ pub struct Router {
     /// Set while repairing: a cell or via another net's copper already claims is a wall, not a
     /// cost, so whatever is found clashes with nothing.
     pub hard: bool,
+    /// During a local negotiation, the claims of the nets taking part (indexed as `claims`): with
+    /// `hard`, only claims beyond these are walls, so those nets may still share and negotiate.
+    local: Vec<u16>,
+    local_on: bool,
     // Scratch for the search.
     cost: Vec<u64>,
     from: Vec<u32>,
@@ -232,6 +244,8 @@ impl Router {
             best: usize::MAX,
             since_best: 0,
             hard: false,
+            local: Vec::new(),
+            local_on: false,
             cost: vec![0; cells],
             from: vec![NONE; cells],
             seen: vec![0; cells],
@@ -886,7 +900,7 @@ impl Router {
                         di += 1;
                         continue;
                     }
-                    if self.hard && (self.load(net, d) > 0 || (diag && (self.load(net, corners.0) > 0 || self.load(net, corners.1) > 0))) {
+                    if self.hard && (self.outside(net, d) > 0 || (diag && (self.outside(net, corners.0) > 0 || self.outside(net, corners.1) > 0))) {
                         di += 1;
                         continue;
                     }
@@ -949,12 +963,92 @@ impl Router {
         Some(path)
     }
 
+    /// `load`, less the claims of the nets in a local negotiation.
+    fn outside(&self, net: u32, c: usize) -> u64 {
+        let at = 2 * self.class(net) * self.g.cells() + c;
+        let l = if self.local_on { self.local[at] } else { 0 };
+        (self.claims[at] - l.min(self.claims[at])) as u64
+    }
+
+    /// `via_load`, less the claims of the nets in a local negotiation.
+    fn outside_via(&self, net: u32, c: usize) -> u64 {
+        let at = (2 * self.class(net) + 1) * self.g.cells() + c;
+        let l = if self.local_on { self.local[at] } else { 0 };
+        (self.claims[at] - l.min(self.claims[at])) as u64
+    }
+
+    fn local_add(&mut self, net: usize) {
+        for &x in &self.nets[net].claimed {
+            self.local[x as usize] = self.local[x as usize].saturating_add(1);
+        }
+    }
+
+    fn local_remove(&mut self, net: usize) {
+        for &x in &self.nets[net].claimed {
+            self.local[x as usize] = self.local[x as usize].saturating_sub(1);
+        }
+    }
+
+    /// PathFinder among a few nets only: every other net's copper is a wall, these share and
+    /// negotiate, from a fresh present cost. Returns whether they end clean, all joined.
+    fn negotiate_local(&mut self, set: &Vec<usize>, iters: u32) -> bool {
+        if self.local.len() != self.claims.len() {
+            self.local = vec![0; self.claims.len()];
+        }
+        let saved_pres = self.p.pres;
+        self.p.pres = 50;
+        self.hard = true;
+        self.local_on = true;
+        for &m in set {
+            self.local_add(m);
+        }
+        let mut clean = false;
+        let mut it = 0;
+        while it < iters {
+            for &m in set {
+                let clash = self.clashes(m);
+                let open = self.nets[m].status != ROUTED || !self.joins_all(m);
+                if clash.is_empty() && !open {
+                    continue;
+                }
+                self.local_remove(m);
+                if !open && !self.is_fanout(m) {
+                    self.reroute_branches(m, clash);
+                } else {
+                    self.reroute(m);
+                }
+                self.local_add(m);
+            }
+            clean = true;
+            for &m in set {
+                let c = self.clashes(m);
+                if !c.is_empty() || self.nets[m].status != ROUTED || !self.joins_all(m) {
+                    clean = false;
+                }
+                for &t in &c {
+                    self.hist[t as usize] = self.hist[t as usize].saturating_add(self.p.hist_step);
+                }
+            }
+            if clean {
+                break;
+            }
+            self.p.pres = (self.p.pres * 130 / 100).min(100_000);
+            it += 1;
+        }
+        for &m in set {
+            self.local_remove(m);
+        }
+        self.local_on = false;
+        self.p.pres = saved_pres;
+        clean
+    }
+
     /// Whether another net's copper claims the spot of a via at (i, j) on any layer.
     fn via_blocked(&self, net: u32, i: usize, j: usize) -> bool {
         let mut m = 0;
         while m < self.g.nl {
             let at = self.g.at(i, j, m);
-            if self.via_load(net, at) > 0 || self.load(net, at) > 0 {
+            if self.outside_via(net, at) > 0 || self.outside(net, at) > 0 {
                 return true;
             }
             m += 1;
@@ -1516,6 +1610,45 @@ impl Router {
         self.add_claims(net);
     }
 
+    /// Reroutes only the wires of a net that touch its clashing cells, with any wire that grew from
+    /// them, then joins the pads left out to the rest of its tree. Falls back to a whole reroute
+    /// if the pads can't all be joined that way.
+    pub fn reroute_branches(&mut self, net: usize, mut clash: Vec<u32>) {
+        clash.sort_unstable();
+        let count = self.nets[net].wires.len();
+        let mut gone = vec![false; count];
+        let mut k = 0;
+        while k < count {
+            let mut cells = Vec::new();
+            self.wire_touched(&self.nets[net].wires[k], &mut cells);
+            for &c in &cells {
+                if has(&clash, c) {
+                    gone[k] = true;
+                    break;
+                }
+            }
+            k += 1;
+        }
+        let keep = self.still_joined(net, &gone);
+        self.remove_claims(net);
+        let old = std::mem::take(&mut self.nets[net].wires);
+        let mut k = 0;
+        while k < old.len() {
+            if keep[k] {
+                self.nets[net].wires.push(old[k].clone());
+            }
+            k += 1;
+        }
+        self.mark_couple(net, true);
+        self.extend_net(net);
+        self.mark_couple(net, false);
+        if self.joins_all(net) {
+            self.add_claims(net);
+        } else {
+            self.reroute(net);
+        }
+    }
+
     /// Whether a net can be routed at all with the board empty of other routed nets: decides
     /// between `failed` (crowded out) and `blocked` (cut off by fixed copper).
     pub fn check_blocked(&mut self, net: usize) {
@@ -1539,8 +1672,11 @@ impl Router {
             if !self.routable(n) {
                 continue;
             }
-            let redo = first || self.nets[n].status == OPEN || self.nets[n].status == FAILED || !self.clashes(n).is_empty();
-            if redo {
+            let clash = if first { Vec::new() } else { self.clashes(n) };
+            let redo = first || self.nets[n].status == OPEN || self.nets[n].status == FAILED || !clash.is_empty();
+            if redo && self.p.incremental != 0 && !first && self.nets[n].status == ROUTED && !clash.is_empty() && !self.is_fanout(n) {
+                self.reroute_branches(n, clash);
+            } else if redo {
                 self.reroute(n);
                 if self.nets[n].status == FAILED && self.nets[n].wires.is_empty() {
                     self.check_blocked(n);
@@ -1927,7 +2063,23 @@ impl Router {
                     saved.push((v, self.nets[v].wires.clone(), self.nets[v].status, self.nets[v].why.clone()));
                 }
                 let mut keep = false;
-                if allowed {
+                if allowed && self.p.local_iters > 0 {
+                    let mut set = vec![n];
+                    for &v in &victims {
+                        set.push(v);
+                    }
+                    self.settle(n);
+                    self.negotiate_local(&set, self.p.local_iters);
+                    // Whatever still clashes is given up, wire by wire, as in `legalize`.
+                    self.hard = true;
+                    let _ = self.legalize(&set);
+                    for &m in &set {
+                        if self.nets[m].status == ROUTED && self.nets[m].wires.is_empty() && self.nets[m].locked.is_empty() {
+                            self.settle(m);
+                        }
+                    }
+                }
+                if allowed && self.p.local_iters == 0 {
                     self.hard = true;
                     for &v in &victims {
                         self.remove_claims(v);
@@ -1939,6 +2091,8 @@ impl Router {
                         self.add_claims(v);
                         self.settle(v);
                     }
+                }
+                if allowed {
                     let mut after_whole = 0;
                     let mut after_pads = 0;
                     let mut clean = true;

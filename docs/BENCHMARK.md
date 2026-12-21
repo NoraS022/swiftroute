@@ -123,3 +123,48 @@ What changed (DESIGN.md has the details):
   - The planes-free Agent Bud run took 1,447 s alone with via cost 800.
   - CPU time equals wall time for wend: it uses one core.
 - **Proved build:** these runs used the `tools/smoke.py` build.
+
+## Timing, per stage
+
+Every stage of every run is wall time from `tools/measure.py`. Freerouting's DSN was prepared once beforehand and isn't counted. The judge (KiCad zone refill and DRC) is the same for both routers and was first timed in later runs.
+
+| Run | Export | Route | Import | Total |
+|---|---|---|---|---|
+| BLDC, Freerouting, fair task | – | 1,427.7 s | 0.5 s | 1,428.2 s |
+| BLDC, wend v0.2.0 | 20.1 s | 565.1 s | 2.1 s | 587.2 s |
+| Agent Bud, Freerouting, In2 open | – | 6,896.0 s | 0.5 s | 6,896.5 s |
+| Agent Bud, wend v0.2.0, In2 open | 3.4 s | 505.1 s | 1.3 s | 509.8 s |
+| Agent Bud, wend v0.2.0, planes kept free | 3.6 s | 1,891.7 s | 1.0 s | 1,896.3 s |
+
+**Inside wend.** Since v0.2.0, `report.txt` ends with `time` lines. On BLDC (v0.2.0 defaults, one run beside other jobs, 457 s in all):
+
+| Phase | Time | Share |
+|---|---|---|
+| Setup: read the board, build the grid and clearance maps | about 0.5 s | 0.1% |
+| Negotiation, 200 iterations | 454.0 s (2.27 s each) | 99.4% |
+| Legalisation | 0.02 s | – |
+| Repair | 0.5 s | 0.1% |
+| Rip-up repair | 1.9 s | 0.4% |
+| Length tuning | 0 s | – |
+| Verified checker | 0.1 s | – |
+
+A search counter showed why negotiation dominates. Over 30 iterations it made 4,728 A* searches, which expanded 191 M cells, about 40,000 per search. 1,152 of the searches failed inside their local window and fell back to searching the whole board, and those took 59 M of the expansions. Inflating the heuristic (weighted A*, ×1.2 and ×1.5) made routing *slower* and worse. History cost dwarfs the heuristic, so the search stays close to Dijkstra, and worse paths make more clashes to reroute.
+
+## Experiments after v0.2.0, BLDC, 2026-12-21
+
+All of these ran on the same BLDC export, several at a time on the 14-core machine, so the times are relative. Connected means the checker's count of joined nets, of 103.
+
+| Change | Seeds | Connected | Vias | Route time | Negotiation |
+|---|---|---|---|---|---|
+| v0.2.0 defaults | 1, 2 | 98, 97 | 271, 245 | 412, 351 s | 2.0, 1.8 s per iteration |
+| Weighted A* ×1.2 / ×1.5 | 1 | 96 / 92 | 280 / 250 | 583 / 849 s | 2.9 / 5.7 s per iteration |
+| Reroute only clashing branches | 1, 2 | 95, 98 | 259, 246 | 276, 175 s | 1.6, 0.9 s per iteration |
+| … and history step 15 | 1, 2 | 94, 96 | 248, 284 | 310, 411 s | |
+| … and history step 60 | 1, 2 | 96, 98 | 255, 253 | 429, 389 s | |
+| … and **history step 100** | 1–4 | 98, 101, 97, 97 | 263, 310, 272, 275 | 279–365 s | 1.3–1.7 s per iteration |
+| … and starting present cost 20 / 150 | 1, 2 | 96, 99 / 94, 96 | | 301–391 s | |
+| … and growth ×1.1, 300 iterations | 1, 2 | 98, 96 | 271, 257 | 434, 359 s | |
+| Local negotiation in rip-up, against none | 3, 4 | 97, 97 / 97, 97 | | | |
+| Best of 4 seeds, `--tries 4` (old history step) | 1–4 | best 5 nets unrouted, against 5–8 | | 330–557 s on 4 threads | |
+
+Adopted: branch-only rerouting, history step 100 and `--tries`. Local negotiation stays in, but it didn't change these results.

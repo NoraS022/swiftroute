@@ -114,7 +114,8 @@ skip NET                      leave NET unrouted (for a pour, or for later)
 unlock NET                    forget NET's locked wires
 rip NET                       reroute NET from scratch
 set KEY VALUE                 seed, via_cost, wrong_dir, pres, pres_growth, hist_step,
-                              iters, stall, noise_cost, rip_rounds, rip_victims
+                              iters, stall, noise_cost, rip_rounds, rip_victims,
+                              incremental, local_iters
 finish                        stop negotiating; legalise and keep what routes cleanly
 ```
 
