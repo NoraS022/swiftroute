@@ -34,7 +34,7 @@ It prints the net count, the pour nets (not routed), the plane layers (vias only
 - `--match NAME=NET,NET:TOL_MM`: length matching.
 - `--priority CLASS=N`, `--noisy CLASS`, `--quiet CLASS`: routing order and crosstalk spacing.
 - `--thermal pth|all|none`: room for thermal spokes around poured pads.
-- `--route-planes`: allow tracks on full inner pours. This routes more signals, but the tracks cut the plane, and plane-only nets can lose their connection. Run KiCad's DRC and look at that net's unconnected items.
+- `--route-planes`: allow tracks on full inner pours. This routes more signals, but the tracks cut the plane, and plane-only nets can lose their connection. Run KiCad's DRC and look at that net's unconnected items. On Agent Bud it completed 128 of 131 nets but split GND into 48 islands; without it, 113 nets and no islands, with fewer connections open in all. Leave it off unless the plane is spare.
 
 Poured nets such as GND are not routed as wires. A pad on a layer where its net has a zone is joined by the zone. Any other pad gets a short track and a via down to the zone, placed *first*, before the signals. The report shows this as `net GND fanned out: N pads with a via to its zone`.
 
@@ -55,7 +55,7 @@ echo $?
 
 Every run writes `state.ws`, `routes.wr`, `metrics.txt` and `report.txt`. **A route is reported clean only if the verified checker accepts it.** The checker proves clearance between every pair of copper pieces, keepouts and the board edge, drill spacing, and the connectivity of every routed net. That holds whatever the router or your hints did.
 
-If clashes remain when negotiation ends, wend gives up single wires rather than whole nets. A net it cut appears in `report.txt` as `net NAME partial K of M pads joined`. Its kept copper is clean and stays on the board; only the missing pads need a hint, another run or hand routing.
+If clashes remain when negotiation ends, wend gives up single wires rather than whole nets. A net it cut appears in `report.txt` as `net NAME partial K of M pads joined`. Its kept copper is clean and stays on the board; only the missing pads need a hint, another run or hand routing. After legalisation wend repairs what it can through free room, and by ripping up and refitting a few low-priority nets; `report.txt` lists these as `repaired NAME` and `rerouted NAME through …`. The line `negotiated N iterations; …` says how far negotiation got. On a dense board the default run takes minutes; `--set iters=40 --set pres_growth=150 --set stall=8` gives the older, faster and weaker run.
 
 ## 3. When it pauses: read ask.md
 

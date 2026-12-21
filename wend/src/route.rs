@@ -69,22 +69,27 @@ pub struct Params {
     pub couple_pct: u64,
     /// 0 keeps each layer's direction, 1 swaps them, 2 ignores them.
     pub dir_mode: u8,
+    /// Rip-up repair: rounds over the incomplete nets, and how many nets one try may rip.
+    pub rip_rounds: u32,
+    pub rip_victims: u32,
 }
 
 impl Params {
     pub fn default() -> Params {
         Params {
             seed: 1,
-            via_cost: 800,
+            via_cost: 1600,
             wrong_dir: 60,
             pres: 50,
-            pres_growth: 150,
+            pres_growth: 120,
             hist_step: 30,
-            max_iters: 40,
-            stall_limit: 8,
+            max_iters: 200,
+            stall_limit: 60,
             noise_cost: 40,
             couple_pct: 55,
             dir_mode: 0,
+            rip_rounds: 3,
+            rip_victims: 3,
         }
     }
 }
@@ -115,6 +120,9 @@ pub struct Router {
     pub iter: u32,
     pub best: usize,
     pub since_best: u32,
+    /// Set while repairing: a cell or via another net's copper already claims is a wall, not a
+    /// cost, so whatever is found clashes with nothing.
+    pub hard: bool,
     // Scratch for the search.
     cost: Vec<u64>,
     from: Vec<u32>,
@@ -223,6 +231,7 @@ impl Router {
             iter: 0,
             best: usize::MAX,
             since_best: 0,
+            hard: false,
             cost: vec![0; cells],
             from: vec![NONE; cells],
             seen: vec![0; cells],
@@ -877,6 +886,10 @@ impl Router {
                         di += 1;
                         continue;
                     }
+                    if self.hard && (self.load(net, d) > 0 || (diag && (self.load(net, corners.0) > 0 || self.load(net, corners.1) > 0))) {
+                        di += 1;
+                        continue;
+                    }
                     let next = here + self.step_cost(net, d, diag, di, dj, l, corners);
                     if self.seen[d] != ep || next < self.cost[d] {
                         self.seen[d] = ep;
@@ -891,7 +904,7 @@ impl Router {
             }
             // Vias to every other layer.
             let plane = j * nx + i;
-            if nl > 1 && self.via_ok(net, plane) {
+            if nl > 1 && self.via_ok(net, plane) && !(self.hard && self.via_blocked(net, i, j)) {
                 let mut cong = 0u64;
                 let mut m = 0;
                 while m < nl {
@@ -934,6 +947,19 @@ impl Router {
         }
         path.reverse();
         Some(path)
+    }
+
+    /// Whether another net's copper claims the spot of a via at (i, j) on any layer.
+    fn via_blocked(&self, net: u32, i: usize, j: usize) -> bool {
+        let mut m = 0;
+        while m < self.g.nl {
+            let at = self.g.at(i, j, m);
+            if self.via_load(net, at) > 0 || self.load(net, at) > 0 {
+                return true;
+            }
+            m += 1;
+        }
+        false
     }
 
     fn min_layer_pct(&self, net: u32) -> u64 {
@@ -1542,6 +1568,34 @@ impl Router {
         bad
     }
 
+    /// Every net's wires, status and reason, to go back to later.
+    pub fn snapshot(&self) -> Vec<(Vec<Vec<u32>>, u8, String)> {
+        let mut out = Vec::new();
+        for n in &self.nets {
+            out.push((n.wires.clone(), n.status, n.why.clone()));
+        }
+        out
+    }
+
+    /// Puts back what `snapshot` took, claims included.
+    pub fn restore(&mut self, snap: Vec<(Vec<Vec<u32>>, u8, String)>) {
+        let mut n = 0;
+        while n < self.nets.len() {
+            self.remove_claims(n);
+            n += 1;
+        }
+        let mut n = 0;
+        for (wires, status, why) in snap {
+            self.nets[n].wires = wires;
+            self.nets[n].status = status;
+            self.nets[n].why = why;
+            if !self.nets[n].wires.is_empty() || !self.nets[n].locked.is_empty() {
+                self.add_claims(n);
+            }
+            n += 1;
+        }
+    }
+
     /// Which wires of `net` stay joined to its root (its locked wires, or else its first pad)
     /// once the wires marked in `gone` are taken away. A wire joins where it shares a cell with
     /// the tree, as in `route_net_inner`, so a wire that grew from a gone one goes with it.
@@ -1598,6 +1652,13 @@ impl Router {
             }
         }
         let rooted = cells.is_empty();
+        if rooted && !self.nets[net].terms.is_empty() {
+            // The root pad's cells are part of the tree: a pad sharing a cell with it is joined
+            // with no wire, as `route_net_inner` counts it.
+            for &c in &self.access[self.nets[net].terms[0]].cells {
+                cells.push(c);
+            }
+        }
         let mut k = 0;
         while k < self.nets[net].wires.len() {
             if keep[k] {
@@ -1630,6 +1691,308 @@ impl Router {
     pub fn joins_all(&self, net: usize) -> bool {
         let keep = vec![true; self.nets[net].wires.len()];
         self.pads_reached(net, &keep) == self.nets[net].terms.len()
+    }
+
+    /// Joins what it can of a net's missing pads to the copper it already has, through room that
+    /// no other net claims. Run with `hard` set and the net's own claims removed. Keeps whatever
+    /// it joins, even when some pad stays out of reach.
+    fn extend_net(&mut self, net: usize) {
+        let terms = self.nets[net].terms.clone();
+        if terms.is_empty() {
+            return;
+        }
+        let mut tree: Vec<u32> = Vec::new();
+        for w in &self.nets[net].locked {
+            for &c in w {
+                tree.push(c);
+            }
+        }
+        let mut done = vec![false; terms.len()];
+        if tree.is_empty() {
+            for &c in &self.access[terms[0]].cells {
+                tree.push(c);
+            }
+            done[0] = true;
+        }
+        for w in &self.nets[net].wires {
+            for &c in w {
+                tree.push(c);
+            }
+        }
+        if tree.is_empty() {
+            return;
+        }
+        self.mark_reached(&terms, &tree, &mut done);
+        self.clear_own();
+        for w in self.nets[net].locked.clone() {
+            self.stamp_own_vias(net, &w);
+        }
+        for w in self.nets[net].wires.clone() {
+            self.stamp_own_vias(net, &w);
+        }
+        let near = self.window(net, 12);
+        let full = (0, 0, self.g.nx - 1, self.g.ny - 1);
+        loop {
+            let mut targets = Vec::new();
+            let mut k = 0;
+            while k < terms.len() {
+                if !done[k] {
+                    for &c in &self.access[terms[k]].cells {
+                        targets.push(c);
+                    }
+                }
+                k += 1;
+            }
+            if targets.is_empty() {
+                break;
+            }
+            let mut path = None;
+            let mut tries = 0;
+            while tries < 8 {
+                let found = match self.search(net as u32, &tree, &targets, near) {
+                    Some(p) => Some(p),
+                    None => self.search(net as u32, &tree, &targets, full),
+                };
+                match found {
+                    Some(p) => match self.own_drill_clash(net, &p) {
+                        Some(bad) => {
+                            self.take_own(bad);
+                            tries += 1;
+                        }
+                        None => {
+                            path = Some(p);
+                            break;
+                        }
+                    },
+                    None => break,
+                }
+            }
+            let path = match path {
+                Some(p) => p,
+                None => break,
+            };
+            self.stamp_own_vias(net, &path);
+            for &c in &path {
+                tree.push(c);
+            }
+            self.mark_reached(&terms, &path, &mut done);
+            if path.len() > 1 {
+                self.nets[net].wires.push(path);
+            }
+        }
+        self.clear_own();
+    }
+
+    /// After legalisation: each net that was dropped or cut tries again to join its missing pads,
+    /// now only through free room, so nothing it adds can clash. Returns a report line per net
+    /// that gained pads.
+    pub fn repair(&mut self, order: &Vec<usize>) -> Vec<String> {
+        let mut report = Vec::new();
+        self.hard = true;
+        for &n in order {
+            if !self.wants_repair(n) {
+                continue;
+            }
+            let all = vec![true; self.nets[n].wires.len()];
+            let before = self.pads_reached(n, &all);
+            let old = self.nets[n].wires.clone();
+            self.remove_claims(n);
+            self.extend_net(n);
+            self.add_claims(n);
+            if !self.clashes(n).is_empty() {
+                // Cannot happen with `hard` set; keep the old copper if it does.
+                self.remove_claims(n);
+                self.nets[n].wires = old;
+                self.add_claims(n);
+                continue;
+            }
+            let all = vec![true; self.nets[n].wires.len()];
+            let after = self.pads_reached(n, &all);
+            let total = self.nets[n].terms.len();
+            if after <= before {
+                if self.nets[n].wires.len() != old.len() {
+                    self.remove_claims(n);
+                    self.nets[n].wires = old;
+                    self.add_claims(n);
+                }
+                continue;
+            }
+            self.nets[n].status = ROUTED;
+            let name = self.b.nets[n].name.clone();
+            if after == total {
+                self.nets[n].why = String::new();
+                report.push(format!("repaired {}: joined all {} pads through free room", name, total));
+            } else {
+                self.nets[n].why = format!("{} of {} pads joined; no free room was left for the rest", after, total);
+                report.push(format!("repaired {}: now {} of {} pads, was {}", name, after, total, before));
+            }
+        }
+        self.hard = false;
+        report
+    }
+
+    /// Pads joined, and whether all are, for a net as it stands.
+    fn standing(&self, net: usize) -> (usize, bool) {
+        let all = vec![true; self.nets[net].wires.len()];
+        let got = self.pads_reached(net, &all);
+        let whole = self.nets[net].status == ROUTED && got == self.nets[net].terms.len();
+        (got, whole)
+    }
+
+    /// Sets a net's status from its copper after a repair.
+    fn settle(&mut self, net: usize) {
+        if self.nets[net].wires.is_empty() && self.nets[net].locked.is_empty() {
+            self.nets[net].status = FAILED;
+            self.nets[net].why = String::from("crowded out when negotiation ended");
+            return;
+        }
+        self.nets[net].status = ROUTED;
+        let all = vec![true; self.nets[net].wires.len()];
+        let got = self.pads_reached(net, &all);
+        let total = self.nets[net].terms.len();
+        self.nets[net].why = if got == total {
+            String::new()
+        } else {
+            format!("{} of {} pads joined; no free room was left for the rest", got, total)
+        };
+    }
+
+    /// Whether repair may work on a net: incomplete, routable, not a fan-out, no waypoints.
+    fn wants_repair(&self, n: usize) -> bool {
+        let s = self.nets[n].status;
+        if !(s == FAILED || (s == ROUTED && !self.joins_all(n))) {
+            return false;
+        }
+        if !self.routable(n) || self.is_fanout(n) || self.nets[n].terms.len() < 2 {
+            return false;
+        }
+        for &(m, _) in &self.hints.waypoints {
+            if m as usize == n {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Rip-up repair, after `repair`: an incomplete net takes the cheapest way through other
+    /// nets (at the full price of sharing, so it crosses as few as it can), those nets are ripped
+    /// and fitted again through free room, and the change stays only if more nets end up
+    /// complete, or as many with more pads joined. Otherwise everything goes back as it was.
+    /// Only nets of no higher priority, unlocked and not fan-outs, may be ripped, at most
+    /// `max_victims` per try.
+    pub fn rip_repair(&mut self, order: &Vec<usize>, rounds: u32, max_victims: usize) -> Vec<String> {
+        let mut report = Vec::new();
+        let mut round = 0;
+        while round < rounds {
+            round += 1;
+            let mut gained = false;
+            for &n in order {
+                if !self.wants_repair(n) {
+                    continue;
+                }
+                let prio = self.b.class_of(n as u32).priority as u64 + self.hints.boost(n as u32);
+                // Snapshot of n, taken before it moves.
+                let mut saved: Vec<(usize, Vec<Vec<u32>>, u8, String)> = Vec::new();
+                saved.push((n, self.nets[n].wires.clone(), self.nets[n].status, self.nets[n].why.clone()));
+                let (n_got, n_whole) = self.standing(n);
+                self.remove_claims(n);
+                self.hard = false;
+                self.extend_net(n);
+                self.add_claims(n);
+                // Who does the new copper run into?
+                let mut victims: Vec<usize> = Vec::new();
+                let mut allowed = true;
+                if !self.clashes(n).is_empty() {
+                    let mut m = 1;
+                    while m < self.nets.len() {
+                        if m != n && !self.nets[m].claimed.is_empty() && !self.clashes(m).is_empty() {
+                            let pm = self.b.class_of(m as u32).priority as u64 + self.hints.boost(m as u32);
+                            if pm > prio || !self.nets[m].locked.is_empty() || self.is_fanout(m) || victims.len() >= max_victims {
+                                allowed = false;
+                                break;
+                            }
+                            victims.push(m);
+                        }
+                        m += 1;
+                    }
+                }
+                let mut before_whole = if n_whole { 1 } else { 0 };
+                let mut before_pads = n_got;
+                for &v in &victims {
+                    let (g, w) = self.standing(v);
+                    before_pads += g;
+                    if w {
+                        before_whole += 1;
+                    }
+                    saved.push((v, self.nets[v].wires.clone(), self.nets[v].status, self.nets[v].why.clone()));
+                }
+                let mut keep = false;
+                if allowed {
+                    self.hard = true;
+                    for &v in &victims {
+                        self.remove_claims(v);
+                        self.nets[v].wires = Vec::new();
+                    }
+                    self.settle(n);
+                    for &v in &victims {
+                        self.extend_net(v);
+                        self.add_claims(v);
+                        self.settle(v);
+                    }
+                    let mut after_whole = 0;
+                    let mut after_pads = 0;
+                    let mut clean = true;
+                    for e in &saved {
+                        let (g, w) = self.standing(e.0);
+                        after_pads += g;
+                        if w {
+                            after_whole += 1;
+                        }
+                        if !self.clashes(e.0).is_empty() {
+                            clean = false;
+                        }
+                    }
+                    keep = clean && (after_whole > before_whole || (after_whole == before_whole && after_pads > before_pads));
+                    if keep {
+                        gained = true;
+                        let mut names = Vec::new();
+                        for &v in &victims {
+                            names.push(self.b.nets[v].name.clone());
+                        }
+                        report.push(format!(
+                            "rerouted {} through {}: {} complete nets and {} pads among them, were {} and {}",
+                            self.b.nets[n].name,
+                            if names.is_empty() { String::from("free room") } else { names.join(", ") },
+                            after_whole,
+                            after_pads,
+                            before_whole,
+                            before_pads
+                        ));
+                    }
+                }
+                if !keep {
+                    for e in &saved {
+                        self.remove_claims(e.0);
+                    }
+                    for e in &saved {
+                        self.nets[e.0].wires = e.1.clone();
+                        self.nets[e.0].status = e.2;
+                        self.nets[e.0].why = e.3.clone();
+                    }
+                    for e in &saved {
+                        if !self.nets[e.0].wires.is_empty() || !self.nets[e.0].locked.is_empty() {
+                            self.add_claims(e.0);
+                        }
+                    }
+                }
+                self.hard = false;
+            }
+            if !gained {
+                break;
+            }
+        }
+        self.hard = false;
+        report
     }
 
     /// Ends negotiation: while nets clash, give up one clashing wire, with any wire that grew from

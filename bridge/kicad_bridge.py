@@ -505,6 +505,12 @@ def export(args):
             nid = ids.get(net, 0)
             clr = kclasses[net_class[net].split("_I")[0]].GetClearance() if net in net_class else ds.m_MinClearance
             o.add("item", nid, bit, lx(cx), ly(cy), (x1 - x0 + 1) // 2, (y1 - y0 + 1) // 2, 0, clr)
+            if tie_pads:
+                # KiCad gives the bridge no net, so a via of either tied net that lands on it breaks
+                # hole clearance (found on BLDC: an SH_C via inside NT3). Ban vias there, grown by
+                # the hole clearance; tracks may still reach the tie's pads.
+                hc = ds.m_HoleClearance
+                o.add("keepout", 0, lx(cx), ly(cy), (x1 - x0 + 1) // 2 + hc, (y1 - y0 + 1) // 2 + hc, "novia")
 
     # Thermal reliefs: a pad of a poured net connects to its zone through spokes, which need room.
     # Reserve a ring of the pad's own net around it, as wide as the zone's thermal gap plus a spoke,

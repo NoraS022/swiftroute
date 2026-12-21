@@ -95,6 +95,12 @@ fn set_param(p: &mut Params, key: &[u8], v: u64) {
         p.stall_limit = v as u32;
     } else if is(key, "dir_mode") {
         p.dir_mode = v as u8;
+    } else if is(key, "noise_cost") {
+        p.noise_cost = v;
+    } else if is(key, "rip_rounds") {
+        p.rip_rounds = v as u32;
+    } else if is(key, "rip_victims") {
+        p.rip_victims = v as u32;
     }
 }
 

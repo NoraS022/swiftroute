@@ -45,12 +45,12 @@ Same machine (i5-13600KF, 14 cores / 20 threads), same placements, judged the sa
 |---|---|---|---|---|---|---|---|---|---|---|
 | Agent Bud, wend | **115/131** | 132 | **0** | **3,082 mm** | 648 (+187 GND fan-out) | **289 s** | **288 s** | 1.00 | 1 | **341 / 322 MB** |
 | Agent Bud, Freerouting, 19 threads | 108/131 | **30** | 3 (clearance) | 4,139 mm | 560 incl. 74 pre-placed micro | 6,896 s | 7,538 s | 1.09 | 57 | 2,561 / 1,712 MB |
-| BLDC, wend | 88/112 | 93 | **0** | 1,788 mm | 173 (72 pre-placed + 101 new) | **60 s** | **60 s** | 0.99 | 1 | **299 / 288 MB** |
+| BLDC, wend | 88/112 | 93 | **0** | 1,788 mm | 173 new (corrected, as below) | **60 s** | **60 s** | 0.99 | 1 | **299 / 288 MB** |
 | BLDC, Freerouting, 19 threads ⚠ | 83/112 | 109 | 75 | 2,821 mm | 163 | 1,278 s | 1,383 s | 1.08 | 57 | 2,402 / 2,069 MB |
 | BLDC, Freerouting, `-mt 1` ⚠ | 89/112 | 104 | 91 | 3,323 mm | 206 | 1,347 s | 1,580 s | 1.17 | 58 | 1,496 / 1,388 MB |
 
 | Agent Bud, wend, per-wire legalisation | **116/131** | 57 (42 of them GND) | **0** | 3,492 mm | 855 through + 74 pre-placed micro (all vias) | **230 s** | **229 s** | 1.00 | 1 | **404 / 379 MB** |
-| BLDC, wend, per-wire legalisation | **92/112** | **22** | **0** | 2,467 mm | 260 (72 pre-placed + 188 new) | **55 s** | **55 s** | 0.99 | 1 | **318 / 308 MB** |
+| BLDC, wend, per-wire legalisation | **92/112** | **22** | **0** | 2,467 mm | 260 new (corrected: none of the 72 old vias were kept) | **55 s** | **55 s** | 0.99 | 1 | **318 / 308 MB** |
 | BLDC, Freerouting, fair task, 19 threads | 75/112 | 46 | 20 (18 clearance, 2 starved_thermal) | 2,671 mm | 163 | 1,428 s | 1,561 s | 1.09 | 58 | 2,352 / 2,254 MB |
 
 **Per-wire legalisation, same day.** These two rows come from the change described in DESIGN.md (Legalisation), built with `tools/smoke.py`. Since then, a clashing wire is given up rather than its whole net:
@@ -62,7 +62,7 @@ Same machine (i5-13600KF, 14 cores / 20 threads), same placements, judged the sa
 - **Where wend wins:** it is 24× faster, uses 7.5× less memory and 26% less track, and has no DRC errors.
 - **Where Freerouting wins:** it leaves far fewer connections open, 30 against 132.
 - **Why wend's open count was high:** this run predates per-wire legalisation (below). wend then dropped any net it couldn't finish cleanly. Its 15 dropped nets include the big power nets 3V3_AON (40 items), VDD_0V9 (23) and VSYS (12). Freerouting leaves a few gaps spread over many nets.
-- **Via trade:** wend uses about 40% more signal vias than Freerouting in exchange for less track. All of them are 0.15 mm through vias, which the design already needs; wend adds no microvias.
+- **Via trade:** wend uses more signal vias than Freerouting in exchange for less track: 585 new against 332 for the per-wire run, counted by position and net (both keep the board's 148 old ones). All of them are 0.15 mm through vias, which the design already needs; wend adds no microvias.
 - **Freerouting's progress:** it reached 31 unrouted after about 70 minutes, then stalled. Its violation count stayed at 181 until it finished.
 
 **BLDC: the ⚠ rows are not a fair comparison.** Freerouting was given a task with the poured nets removed. Importing its session then deleted those nets' 297 vias and 174 tracks, which inflates its unconnected count. Restoring that copper gives 38 unconnected but 164 shorts, because Freerouting never knew the copper was there. A fair rerun must pass that copper to Freerouting as fixed obstacles.
@@ -72,8 +72,8 @@ Same machine (i5-13600KF, 14 cores / 20 threads), same placements, judged the sa
 - **Time and memory:** Freerouting took 24 min and 2.35 GB, wend 55 s and 318 MB.
 - **Biases:**
   - Against Freerouting: the grown keepouts are conservative and leave it a little less room.
-  - For Freerouting: it starts without the 72 pre-placed signal vias that wend has to keep.
-- **Vias:** wend adds 188 vias on the routed nets, Freerouting 163. 41 of wend's are on +3V3, where more vias help.
+  - ~~For Freerouting: it starts without the 72 pre-placed signal vias that wend has to keep.~~ Wrong: the BLDC export strips them too, and no wend run kept any of them. Both routers start from the same board.
+- **Vias (corrected):** wend adds 260 vias on the routed nets, Freerouting 163, so 60% more, not the 188 first written here. Matching vias by position and net (`vias3.py`) found the error.
 
 **Threads.** Freerouting averaged 1.1 cores whether given 19 threads or 1. Its extra threads add memory, not speed, so a single-threaded wend is not losing on cores.
 
@@ -91,3 +91,35 @@ Same machine (i5-13600KF, 14 cores / 20 threads), same placements, judged the sa
 - **Correctness cost three BLDC nets.** The keepout fix grows non-rectangular rule areas and outline notches by one sampling step, so they cover every sliver, and BLDC dropped from 82 to 79 nets. Before, the keepouts were tighter but could leave copper too close to an edge.
 - **Export of the BLDC board takes 10 s.** It samples the area outside the rounded board outline on a fine grid. That is slow but harmless.
 - **Agent Bud with In2 as a plane varied in time (433–617 s) but not in result.** Other jobs on the machine are the likely cause.
+
+## v0.2.0: longer negotiation, repair and rip-up, 2026-12-21
+
+What changed (DESIGN.md has the details):
+- **Negotiation runs longer and keeps its best.**
+  - Defaults: 200 iterations, price growth ×1.2 per iteration, stop after 60 without a new best.
+  - Legalisation starts from the iteration with the fewest nets clashing.
+  - The old defaults (40 iterations, ×1.5, stop after 8) quit at iteration 25 on BLDC with 36 nets clashing.
+- **Repair.** Dropped and cut nets try again through free room only.
+- **Rip-up repair.** An incomplete net may rip up to 3 lower-priority nets and refit them. The change stays only if more nets end up complete.
+- **Via cost 1600, was 800.** Over three BLDC seeds this gave about 17% fewer vias for about one connection less.
+- **Bridge: no vias on net-tie bridges.** KiCad treats the bridge as no-net copper. An SH_C via inside NT3 drew one hole-clearance error, the first DRC error since the bridge fixes. The export now bans vias there, grown by the hole clearance.
+- **Fixed: false `partial` lines.** A pad sharing a grid cell with the net's first pad was counted as unjoined.
+
+| Run | Nets complete | Unconnected items | DRC errors | Track | New vias on routed nets | Wall | Avg cores | Peak / mean memory |
+|---|---|---|---|---|---|---|---|---|
+| BLDC, wend v0.2.0 | **105/112** | **8** | **0** | 3,081 mm | 271 | **565 s** | 1.00 | **302 / 293 MB** |
+| BLDC, Freerouting, fair task | 75/112 | 46 | 20 | **2,671 mm** | **163** | 1,428 s | 1.09 | 2,352 / 2,254 MB |
+| Agent Bud, wend v0.2.0, In2 open | **128/131** | 50 (48 GND islands, 2 signal) | **0** | **3,938 mm** | 544 | **505 s** | 1.00 | **391 / 368 MB** |
+| Agent Bud, wend v0.2.0, planes kept free | 113/131 | **21** (all signal) | **0** | 3,556 mm | 522 | 1,892 s | 1.00 | 406 / 350 MB |
+| Agent Bud, Freerouting, In2 open | 108/131 | 30 (26 signal, 4 GND) | 3 | 4,139 mm | **332** | 6,896 s | 1.09 | 2,561 / 1,712 MB |
+
+- **Against v0.1.0:**
+  - BLDC went from 92 to 105 complete nets, and from 22 to 8 unconnected.
+  - Agent Bud with In2 open went from 116 to 128 complete, and its signal nets from 15 to 2 unconnected.
+- **Planes kept free:** routing without `--route-planes` leaves the ground plane whole, with no GND islands. It completes fewer nets, but leaves the fewest connections open of any run. That is the setup to use when the board relies on its planes.
+- **Vias:** wend still adds about 1.6–1.7× Freerouting's vias. Part of that is the extra nets it completes. Raise `via_cost`, or use `vias NET PERCENT` on fast nets, where vias matter.
+- **Load and timing:**
+  - Up to three wend runs shared the machine. The BLDC run took 565 s here; alone it took 292 s with via cost 800.
+  - The planes-free Agent Bud run took 1,447 s alone with via cost 800.
+  - CPU time equals wall time for wend: it uses one core.
+- **Proved build:** these runs used the `tools/smoke.py` build.

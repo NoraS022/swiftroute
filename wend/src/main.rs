@@ -34,7 +34,7 @@ Writes into DIR (default `out`): state.ws, routes.wr, metrics.txt, report.txt, a
 when it pauses. Exit 0 done; 3 paused (read DIR/ask.md, write hints, resume); 4 done with
 nets left unrouted; 2 the checker refused; 1 error.
 
-Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost.
+Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost rip_rounds rip_victims.
 ";
 
 const DONE: i32 = 0;
@@ -184,8 +184,9 @@ fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)
 }
 
 /// The keys `--set` takes, as `apply_sets` reads them.
-const SET_KEYS: [&str; 11] = [
+const SET_KEYS: [&str; 13] = [
     "seed", "via_cost", "wrong_dir", "pres", "pres_growth", "hist_step", "iters", "max_iters", "stall", "stall_limit", "noise_cost",
+    "rip_rounds", "rip_victims",
 ];
 
 fn check_sets(sets: &Vec<(String, u64)>) -> Result<(), String> {
@@ -224,6 +225,10 @@ fn apply_sets(p: &mut Params, sets: &Vec<(String, u64)>) {
             p.stall_limit = v as u32;
         } else if text::same(k, "noise_cost") {
             p.noise_cost = v;
+        } else if text::same(k, "rip_rounds") {
+            p.rip_rounds = v as u32;
+        } else if text::same(k, "rip_victims") {
+            p.rip_victims = v as u32;
         }
     }
 }
@@ -254,12 +259,26 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
     if !r.hints.finish {
         r.since_best = 0;
         r.best = usize::MAX;
+        // PathFinder need not end at its best iteration: keep the one with the fewest nets
+        // clashing, and legalise from that.
+        let mut snap = None;
+        let mut snap_bad = usize::MAX;
+        let mut snap_iter = 0;
+        let mut last_bad = usize::MAX;
+        let first_iter = r.iter;
         loop {
             if r.iter >= budget {
                 break;
             }
             let bad = r.iterate(&order);
+            last_bad = bad.len();
+            if bad.len() < snap_bad && !bad.is_empty() {
+                snap_bad = bad.len();
+                snap_iter = r.iter;
+                snap = Some(r.snapshot());
+            }
             if bad.is_empty() {
+                snap = None;
                 break;
             }
             if r.since_best >= r.p.stall_limit {
@@ -275,9 +294,26 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
                 break;
             }
         }
+        if let Some(sn) = snap {
+            if last_bad > snap_bad {
+                r.restore(sn);
+                report.push(format!(
+                    "negotiated {} iterations; went back to iteration {}, with {} nets clashing (the last had {})",
+                    r.iter - first_iter, snap_iter - first_iter, snap_bad, last_bad
+                ));
+            } else {
+                report.push(format!("negotiated {} iterations; {} nets still clashed", r.iter - first_iter, last_bad));
+            }
+        } else if last_bad == 0 {
+            report.push(format!("negotiated {} iterations; no net clashes", r.iter - first_iter));
+        }
     }
     let mut cut = r.legalize(&order);
     report.append(&mut cut);
+    let mut fixed = r.repair(&order);
+    report.append(&mut fixed);
+    let mut ripped = r.rip_repair(&order, r.p.rip_rounds, r.p.rip_victims as usize);
+    report.append(&mut ripped);
     let mut groups = r.match_lengths();
     report.append(&mut groups);
     // The checker decides. If it refuses, give up the nets it names and ask again.
