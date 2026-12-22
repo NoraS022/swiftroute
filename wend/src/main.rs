@@ -36,7 +36,7 @@ Writes into DIR (default `out`): state.ws, routes.wr, metrics.txt, report.txt, a
 when it pauses. Exit 0 done; 3 paused (read DIR/ask.md, write hints, resume); 4 done with
 nets left unrouted; 2 the checker refused; 1 error.
 
-Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost rip_rounds rip_victims incremental local_iters via_trim.
+Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost rip_rounds rip_victims incremental local_iters via_trim trim_hist trim_wrong.
 ";
 
 const DONE: i32 = 0;
@@ -186,9 +186,9 @@ fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)
 }
 
 /// The keys `--set` takes, as `apply_sets` reads them.
-const SET_KEYS: [&str; 16] = [
+const SET_KEYS: [&str; 18] = [
     "seed", "via_cost", "wrong_dir", "pres", "pres_growth", "hist_step", "iters", "max_iters", "stall", "stall_limit", "noise_cost",
-    "rip_rounds", "rip_victims", "incremental", "local_iters", "via_trim",
+    "rip_rounds", "rip_victims", "incremental", "local_iters", "via_trim", "trim_hist", "trim_wrong",
 ];
 
 fn check_sets(sets: &Vec<(String, u64)>) -> Result<(), String> {
@@ -237,6 +237,10 @@ fn apply_sets(p: &mut Params, sets: &Vec<(String, u64)>) {
             p.local_iters = v as u32;
         } else if text::same(k, "via_trim") {
             p.via_trim = v;
+        } else if text::same(k, "trim_hist") {
+            p.trim_hist = v as u32;
+        } else if text::same(k, "trim_wrong") {
+            p.trim_wrong = v;
         }
     }
 }

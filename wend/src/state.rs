@@ -107,6 +107,10 @@ fn set_param(p: &mut Params, key: &[u8], v: u64) {
         p.local_iters = v as u32;
     } else if is(key, "via_trim") {
         p.via_trim = v;
+    } else if is(key, "trim_hist") {
+        p.trim_hist = v as u32;
+    } else if is(key, "trim_wrong") {
+        p.trim_wrong = v;
     }
 }
 

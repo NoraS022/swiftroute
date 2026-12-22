@@ -235,3 +235,5 @@ The complete BLDC route above, seed 1 only, with the new trimming pass (one thre
 | 8× (now the default) | **200** | 2,857 mm | 112 / 112 | 0 | 0 | 7.1 s | 65 s | 315 MB |
 
 Freerouting made 104 new vias here but completed only 75 nets.
+
+Trim variants, same route (all 112 / 112, no DRC errors): busiest nets first, 202 vias; no history cost in the trim, 202; a 20% wrong-direction surcharge in the trim (`trim_wrong=20`), 199; that with no history and vias 16× dearer, 197 vias but 2,921 mm of track. With every other net standing as a wall, the trim has little more to give. Kept as settings (`trim_hist`, `trim_wrong`), defaults unchanged.

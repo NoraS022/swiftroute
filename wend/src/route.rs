@@ -81,6 +81,10 @@ pub struct Params {
     /// Via trimming after the repairs: each complete net is routed again alone, other nets as
     /// walls, with vias this many times dearer, and kept if it needs fewer vias. 0 turns it off.
     pub via_trim: u64,
+    /// In via trimming: whether the history cost of negotiation still counts (1) or not (0).
+    pub trim_hist: u32,
+    /// In via trimming: the wrong-direction surcharge, in percent, in place of `wrong_dir`.
+    pub trim_wrong: u64,
 }
 
 impl Params {
@@ -102,6 +106,8 @@ impl Params {
             incremental: 1,
             local_iters: 30,
             via_trim: 8,
+            trim_hist: 1,
+            trim_wrong: 60,
         }
     }
 }
@@ -135,6 +141,8 @@ pub struct Router {
     /// Set while repairing: a cell or via another net's copper already claims is a wall, not a
     /// cost, so whatever is found clashes with nothing.
     pub hard: bool,
+    /// Set by via trimming when history cost should not count.
+    skip_hist: bool,
     /// During a local negotiation, the claims of the nets taking part (indexed as `claims`): with
     /// `hard`, only claims beyond these are walls, so those nets may still share and negotiate.
     local: Vec<u16>,
@@ -248,6 +256,7 @@ impl Router {
             best: usize::MAX,
             since_best: 0,
             hard: false,
+            skip_hist: false,
             local: Vec::new(),
             local_on: false,
             cost: vec![0; cells],
@@ -849,7 +858,8 @@ impl Router {
         if diag {
             cong += self.load(net, corners.0) + self.load(net, corners.1);
         }
-        let mut cost = (base + self.hist[c] as u64) * (100 + self.p.pres * cong) / 100;
+        let h = if self.skip_hist { 0 } else { self.hist[c] as u64 };
+        let mut cost = (base + h) * (100 + self.p.pres * cong) / 100;
         if self.b.class_of(net).quiet {
             cost += self.noise[c] as u64 * self.p.noise_cost;
         }
@@ -2018,7 +2028,10 @@ impl Router {
             return report;
         }
         let old_cost = self.p.via_cost;
+        let old_wrong = self.p.wrong_dir;
         self.p.via_cost = old_cost.saturating_mul(factor);
+        self.p.wrong_dir = self.p.trim_wrong;
+        self.skip_hist = self.p.trim_hist == 0;
         self.hard = true;
         let mut saved = 0usize;
         let mut moved = 0usize;
@@ -2063,7 +2076,9 @@ impl Router {
             }
         }
         self.hard = false;
+        self.skip_hist = false;
         self.p.via_cost = old_cost;
+        self.p.wrong_dir = old_wrong;
         if saved > 0 {
             report.push(format!("trimmed {} vias by routing {} nets again with dearer vias", saved, moved));
         }
