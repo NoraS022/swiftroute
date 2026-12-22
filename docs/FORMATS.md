@@ -43,6 +43,15 @@ hole X Y R                    a drilled hole (pad or via drill)
 guard LAYERS X Y HW HH         a pour's filled area: no track of another net on these layers;
                               vias may pass (the pour fills around them). The router alone
                               obeys it; it is not copper and the checker doesn't see it
+elec NET SHORT LOUD SOFT VIAS   from the electrical spec (ELECTRICAL.md): how much the net's length
+                              matters (0-90), how much noise it makes and minds (0-100), and how
+                              many vias to put side by side
+want NET W0 W1 ...            the width its current asks for, per layer
+price NET P0 P1 ...           price of each layer for this net, in percent
+height H0 H1 ...              height of each layer over ground
+near L M D                    layers L and M (by number) are D apart
+hum LAYERS X Y HW HH loud|soft LEVEL
+                              fixed copper that makes or minds noise
 keepout LAYERS X Y HW HH [novia]
                               no copper on these layers in the box; novia also bans vias
 ```
@@ -119,7 +128,7 @@ rip NET                       reroute NET from scratch
 set KEY VALUE                 seed, via_cost, wrong_dir, pres, pres_growth, hist_step,
                               iters, stall, noise_cost, rip_rounds, rip_victims,
                               incremental, local_iters, via_trim, trim_hist, trim_wrong,
-                              shake, shake_victims
+                              shake, shake_victims, room_cost
 finish                        stop negotiating; legalise and keep what routes cleanly
 ```
 

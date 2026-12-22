@@ -47,7 +47,10 @@ pub struct NetRoute {
     pub status: u8,
     pub claimed: Vec<u32>,
     pub drilled: Vec<u32>,
+    /// The cells whose noise fields the net has added (`hum`).
     pub noisy_cells: Vec<u32>,
+    /// Half-widths of the steps of each wire, where `widen` grew them.
+    pub wide: Vec<Vec<u32>>,
     /// Index into `board.terminals` for each pad of this net.
     pub terms: Vec<usize>,
     pub why: String,
@@ -65,6 +68,8 @@ pub struct Params {
     pub max_iters: u32,
     pub stall_limit: u32,
     pub noise_cost: u64,
+    /// Price, in percent of a step, of running where another net wants to grow wide.
+    pub room_cost: u64,
     /// The cost, in percent, of a cell that hugs the partner of a differential pair.
     pub couple_pct: u64,
     /// 0 keeps each layer's direction, 1 swaps them, 2 ignores them.
@@ -102,7 +107,8 @@ impl Params {
             hist_step: 100,
             max_iters: 200,
             stall_limit: 60,
-            noise_cost: 40,
+            noise_cost: 100,
+            room_cost: 100,
             couple_pct: 55,
             dir_mode: 0,
             rip_rounds: 3,
@@ -134,7 +140,14 @@ pub struct Router {
     own_drill: Vec<u16>,
     own_list: Vec<u32>,
     pub hist: Vec<u32>,
-    pub noise: Vec<u16>,
+    /// The fields of loud nets, which soft nets pay for, and of soft nets, which loud ones do.
+    pub noise: Vec<u32>,
+    pub hush: Vec<u32>,
+    /// Room that nets with much current want beside their tracks.
+    pub room: Vec<u16>,
+    /// Per net: what `make_squeeze` says.
+    pub squeeze: Vec<Vec<u8>>,
+    pub spreads: Vec<Vec<crate::elec::Spread>>,
     pub couple: Vec<u8>,
     pub drills: Vec<u16>,
     pub extra: Vec<u32>,
@@ -344,6 +357,7 @@ impl Router {
                 claimed: Vec::new(),
                 drilled: Vec::new(),
                 noisy_cells: Vec::new(),
+                wide: Vec::new(),
                 terms: Vec::new(),
                 why: String::new(),
             });
@@ -366,6 +380,10 @@ impl Router {
             own_list: Vec::new(),
             hist: vec![0; cells],
             noise: vec![0; cells],
+            hush: vec![0; cells],
+            room: vec![0; cells],
+            squeeze: Vec::new(),
+            spreads: Vec::new(),
             couple: vec![0; cells],
             drills: vec![0; plane],
             extra: vec![0; cells],
@@ -391,6 +409,9 @@ impl Router {
             heap: Queue::new(),
         };
         r.make_edges();
+        r.make_spreads();
+        r.hum_fixed();
+        r.make_squeeze();
         r.apply_static_hints();
         r.find_access();
         let mut n = 1;
@@ -470,7 +491,7 @@ impl Router {
         bad
     }
 
-    fn via_ok(&self, net: u32, plane: usize) -> bool {
+    pub fn via_ok(&self, net: u32, plane: usize) -> bool {
         let a = self.maps.via_allow[self.class(net)][plane];
         (a == 0 || a == net) && self.drills[plane] == 0 && self.own_drill[plane] == 0
     }
@@ -943,31 +964,10 @@ impl Router {
         for &d in &drilled {
             self.drills[d as usize] = self.drills[d as usize].saturating_add(1);
         }
-        let mut noisy = Vec::new();
-        if self.b.class_of(net as u32).noisy {
-            let reach = 4i64;
-            for &t in &touched {
-                let (i, j, l) = self.g.ijl(t as usize);
-                let mut dj = -reach;
-                while dj <= reach {
-                    let mut di = -reach;
-                    while di <= reach {
-                        let ii = i as i64 + di;
-                        let jj = j as i64 + dj;
-                        if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
-                            let at = self.g.at(ii as usize, jj as usize, l);
-                            self.noise[at] = self.noise[at].saturating_add(1);
-                            noisy.push(at as u32);
-                        }
-                        di += 1;
-                    }
-                    dj += 1;
-                }
-            }
-        }
+        self.hum(net, &touched, true);
         self.nets[net].claimed = list;
         self.nets[net].drilled = drilled;
-        self.nets[net].noisy_cells = noisy;
+        self.nets[net].noisy_cells = touched;
     }
 
     pub fn remove_claims(&mut self, net: usize) {
@@ -980,9 +980,7 @@ impl Router {
             self.drills[c as usize] = self.drills[c as usize].saturating_sub(1);
         }
         let list = std::mem::take(&mut self.nets[net].noisy_cells);
-        for &c in &list {
-            self.noise[c as usize] = self.noise[c as usize].saturating_sub(1);
-        }
+        self.hum(net, &list, false);
     }
 
     /// Rips up a net's unlocked wires.
@@ -1036,6 +1034,9 @@ impl Router {
             base = base * (100 + if diag { self.p.wrong_dir / 2 } else { self.p.wrong_dir }) / 100;
         }
         base = base * self.b.classes[k].layer_cost[l] as u64 / 100;
+        if !self.b.nets[net as usize].price.is_empty() {
+            base = base * self.b.nets[net as usize].price[l] / 100;
+        }
         base * self.hints.layer_pct(net, l) / 100
     }
 
@@ -1117,9 +1118,12 @@ impl Router {
         let vias = &self.claims[(2 * k + 1) * cells..(2 * k + 2) * cells];
         let none: [u16; 0] = [];
         let own_tracks = if self.local_on { &self.local[2 * k * cells..(2 * k + 1) * cells] } else { &none[..] };
-        let quiet = self.b.class_of(net).quiet;
+        let annoyed = self.b.nets[net as usize].soft > 0 || self.b.nets[net as usize].loud > 0;
+        // A net whose length matters gives way less: the others then go around it.
+        let firm = 100 - self.b.nets[net as usize].short;
         let avoids = !self.hints.avoids.is_empty();
-        let pres = self.p.pres;
+        let squeeze = &self.squeeze[net as usize][..];
+        let pres = self.p.pres * firm / 100;
         let walled = |c: usize| -> bool {
             tracks[c] > (if self.local_on { own_tracks[c] } else { 0 })
         };
@@ -1192,18 +1196,21 @@ impl Router {
                     }
                     cong += tracks[e] as u64 + tracks[g] as u64;
                 }
-                let h = if self.skip_hist { 0 } else { self.hist[d] as u64 };
+                let h = if self.skip_hist { 0 } else { self.hist[d] as u64 * firm / 100 };
                 let mut cost = step[l][way] + h;
+                if !squeeze.is_empty() {
+                    cost += step[l][way] * (squeeze[d] as u64 - 16) / 16;
+                }
                 if cong != 0 {
                     cost = cost * (100 + pres * cong) / 100;
                 }
-                if quiet {
-                    cost += self.noise[d] as u64 * self.p.noise_cost;
+                if annoyed {
+                    cost += self.annoyance(net as usize, d);
                 }
                 if self.couple[d] != 0 {
                     cost = cost * self.p.couple_pct / 100;
                 }
-                cost += self.extra[d] as u64;
+                cost += self.extra[d] as u64 + self.room[d] as u64 * self.p.room_cost / 100;
                 if avoids {
                     cost += self.hints.avoid_cost(net, &self.g, d);
                 }
@@ -1376,7 +1383,7 @@ impl Router {
     }
 
     /// Whether another net's copper claims the spot of a via at (i, j) on any layer.
-    fn via_blocked(&self, net: u32, i: usize, j: usize) -> bool {
+    pub fn via_blocked(&self, net: u32, i: usize, j: usize) -> bool {
         let mut m = 0;
         while m < self.g.nl {
             let at = self.g.at(i, j, m);
@@ -2374,6 +2381,7 @@ impl Router {
             }
             l += 1;
         }
+        let annoyed = self.b.nets[net].soft > 0 || self.b.nets[net].loud > 0;
         let mut sum = 0;
         for w in &self.nets[net].wires {
             let mut n = 0;
@@ -2381,7 +2389,15 @@ impl Router {
                 let (i, j, l) = self.g.ijl(w[n] as usize);
                 let (i2, j2, l2) = self.g.ijl(w[n + 1] as usize);
                 if l == l2 {
-                    sum += step[l * 9 + (j2 + 1 - j) * 3 + (i2 + 1 - i)];
+                    let mut one = step[l * 9 + (j2 + 1 - j) * 3 + (i2 + 1 - i)];
+                    if !self.squeeze[net].is_empty() {
+                        one = one * self.squeeze[net][w[n + 1] as usize] as u64 / 16;
+                    }
+                    sum += one;
+                    sum += self.room[w[n + 1] as usize] as u64 * self.p.room_cost / 100;
+                    if annoyed {
+                        sum += self.annoyance(net, w[n + 1] as usize);
+                    }
                 } else {
                     sum += self.p.via_cost * self.hints.via_pct(net as u32) / 100;
                 }

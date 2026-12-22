@@ -49,8 +49,17 @@ pub fn save(r: &Router, path: &str, verdict_line: &str) -> Result<(), String> {
         for w in &r.nets[n].locked {
             s.push_str(&format!("locked {}{}\n", name, cells_text(&r.g, w)));
         }
+        let mut k = 0;
         for w in &r.nets[n].wires {
             s.push_str(&format!("wire {}{}\n", name, cells_text(&r.g, w)));
+            k += 1;
+            if r.nets[n].wide.len() == r.nets[n].wires.len() {
+                let mut t = String::new();
+                for v in &r.nets[n].wide[k - 1] {
+                    t.push_str(&format!(" {}", v));
+                }
+                s.push_str(&format!("wide {}{}\n", name, t));
+            }
         }
         n += 1;
     }
@@ -97,6 +106,8 @@ fn set_param(p: &mut Params, key: &[u8], v: u64) {
         p.dir_mode = v as u8;
     } else if is(key, "noise_cost") {
         p.noise_cost = v;
+    } else if is(key, "room_cost") {
+        p.room_cost = v;
     } else if is(key, "rip_rounds") {
         p.rip_rounds = v as u32;
     } else if is(key, "rip_victims") {
@@ -210,6 +221,14 @@ pub fn load(path: &str, extra: Option<&Vec<u8>>, overrides: &Vec<(String, u64)>)
                 } else {
                     r.nets[n].locked.push(cells);
                 }
+            }
+        } else if is(&w[0], "wide") && w.len() > 2 {
+            if let Some(n) = r.b.net_by_name(&w[1]) {
+                let mut v = Vec::new();
+                for t in &w[2..] {
+                    v.push(nat(t)? as u32);
+                }
+                r.nets[n as usize].wide.push(v);
             }
         } else if is(&w[0], "hist") {
             let mut k = 1;

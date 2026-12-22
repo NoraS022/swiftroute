@@ -268,3 +268,25 @@ Where the gains came from:
 Agent Bud, same export as the 127 / 131 run above, seed 1: 126 of 131 nets by wend's checker, 652 vias against 779, 607 s against 802 s, 613 MB. Still not complete.
 
 All of this is with the smoke build. The Rattle build has not been run since v0.2.0.
+
+## Electrical quality, 2026-12-23
+
+The same router with and without the electrical spec (`export --elec`), scored by `tools/elec.py` (ELECTRICAL.md says how, and what the figures are not). The settings were tuned on six random boards. The table is **twelve other boards** (`randboard.py motor|sensor|power 3..6`), seen only once, after tuning. Every board in both rows is complete with no DRC errors.
+
+| 12 unseen boards, 856 checks | Over the limit | Drop | Heat | Via heat | Noise | Inductance | No ground beside | Copper loss | Track | Vias | Route time, all |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Without the spec | 155 | 38 | 55 | 10 | 7 | 7 | 38 | 35.1 W | 14,715 mm | 306 | 130 s |
+| With it | **8** | 0 | 2 | 1 | 1 | 4 | 0 | **1.2 W** | 14,927 mm | 473 | 194 s |
+
+It costs 55% more vias, mostly in parallel on high-current nets, and half as much time again. The random boards put currents up to 15 A on plain tracks, where a designer would often pour copper, so the loss without the spec is worse than a careful human's baseline would be. The eight left are small overshoots but for one: a via of `motor6`'s bus, 34 K against 10.
+
+On the six tuning boards: 94 of 483 over the limit without the spec, 7 with it.
+
+BLDC, routed **without** the spec so far (its rail currents and noise limits are estimates):
+
+| | Over the limit | Not joined | Copper loss | Largest failures |
+|---|---|---|---|---|
+| wend, 159 vias | 7 of 121 | 0 | 0.88 W | I_A, I_B and I_C pass the bridge's switching loops; +3V3 drops 37 mV against 33 |
+| Freerouting, fair run | 43 of 115 | 36 | 1.12 W | nets not joined |
+
+Not done yet: BLDC with the spec, Freerouting on the random boards, and the Rattle build of the new code.

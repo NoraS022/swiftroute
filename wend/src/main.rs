@@ -8,6 +8,7 @@
 
 mod ask;
 mod board;
+mod elec;
 mod export;
 mod grid;
 mod hints;
@@ -36,7 +37,7 @@ Writes into DIR (default `out`): state.ws, routes.wr, metrics.txt, report.txt, a
 when it pauses. Exit 0 done; 3 paused (read DIR/ask.md, write hints, resume); 4 done with
 nets left unrouted; 2 the checker refused; 1 error.
 
-Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost rip_rounds rip_victims incremental local_iters via_trim trim_hist trim_wrong shake shake_victims.
+Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost room_cost rip_rounds rip_victims incremental local_iters via_trim trim_hist trim_wrong shake shake_victims.
 ";
 
 const DONE: i32 = 0;
@@ -186,8 +187,8 @@ fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)
 }
 
 /// The keys `--set` takes, as `apply_sets` reads them.
-const SET_KEYS: [&str; 20] = [
-    "seed", "via_cost", "wrong_dir", "pres", "pres_growth", "hist_step", "iters", "max_iters", "stall", "stall_limit", "noise_cost",
+const SET_KEYS: [&str; 21] = [
+    "seed", "via_cost", "wrong_dir", "pres", "pres_growth", "hist_step", "iters", "max_iters", "stall", "stall_limit", "noise_cost", "room_cost",
     "rip_rounds", "rip_victims", "incremental", "local_iters", "via_trim", "trim_hist", "trim_wrong", "shake", "shake_victims",
 ];
 
@@ -227,6 +228,8 @@ fn apply_sets(p: &mut Params, sets: &Vec<(String, u64)>) {
             p.stall_limit = v as u32;
         } else if text::same(k, "noise_cost") {
             p.noise_cost = v;
+        } else if text::same(k, "room_cost") {
+            p.room_cost = v;
         } else if text::same(k, "rip_rounds") {
             p.rip_rounds = v as u32;
         } else if text::same(k, "rip_victims") {
@@ -354,7 +357,20 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
     report.append(&mut groups);
     // The checker decides. If it refuses, give up the nets it names and ask again.
     lap(&mut clock, &mut times, "tune");
+    let mut more = r.add_vias(&order);
+    let mut grown = r.widen(&order);
     let mut verdict = r.verdict();
+    if !verdict.clean && !grown.is_empty() {
+        // Growth must never cost a net: without it, does the board pass?
+        for n in r.nets.iter_mut() {
+            n.wide = Vec::new();
+        }
+        grown = vec![String::from("widening undone: the checker refused it")];
+        verdict = r.verdict();
+    }
+    report.append(&mut more);
+    report.append(&mut grown);
+    lap(&mut clock, &mut times, "widen");
     let mut rounds = 0;
     while !verdict.clean && rounds < 50 {
         rounds += 1;

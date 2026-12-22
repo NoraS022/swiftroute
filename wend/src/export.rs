@@ -43,11 +43,13 @@ impl Router {
                     }
                     let di = i2 as i64 - i as i64;
                     let dj = j2 as i64 - j as i64;
+                    let own = self.nets[n].locked.len();
+                    let half_at = |k: usize| if w < own { self.b.width(n as u32, l) / 2 } else { self.half_width(n, w - own, k, l) };
                     let mut e = k + 1;
                     while e + 1 < wire.len() {
                         let (a, b, c) = self.g.ijl(wire[e] as usize);
                         let (a2, b2, c2) = self.g.ijl(wire[e + 1] as usize);
-                        if c != c2 || c != l || a2 as i64 - a as i64 != di || b2 as i64 - b as i64 != dj {
+                        if c != c2 || c != l || a2 as i64 - a as i64 != di || b2 as i64 - b as i64 != dj || half_at(e) != half_at(k) {
                             break;
                         }
                         e += 1;
@@ -56,7 +58,7 @@ impl Router {
                     let (xe, ye) = self.g.center(ie, je);
                     s.push_str(&format!(
                         "seg {} {} {} {} {} {} {}\n",
-                        n, self.b.layers[l].name, self.kx(x), self.ky(y), self.kx(xe), self.ky(ye), self.b.width(n as u32, l)
+                        n, self.b.layers[l].name, self.kx(x), self.ky(y), self.kx(xe), self.ky(ye), 2 * half_at(k)
                     ));
                     k = e;
                 }

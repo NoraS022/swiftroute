@@ -47,6 +47,17 @@ pub struct Net {
     /// Layers (a mask) on which the net has a zone. A pour net's pad on none of these layers
     /// needs a via down to one: its fan-out.
     pub zones: u32,
+    /// From the electrical spec, each 0 to 100: how much the net's length matters, how much noise
+    /// it makes, how much it minds.
+    pub short: u64,
+    pub loud: u64,
+    pub soft: u64,
+    /// Vias to put side by side wherever the net changes layers.
+    pub vias: u64,
+    /// The width its current asks for on each layer; empty if the class's width will do.
+    pub want: Vec<u64>,
+    /// Price of each layer for this net, in percent; empty for 100.
+    pub price: Vec<u64>,
 }
 
 /// What must be connected: a pad, or an island of copper that is already joined (pads and kept
@@ -83,6 +94,12 @@ pub struct Board {
     /// splits a pour. Vias may pass through: a pour fills around a via. The router alone obeys
     /// them; they are not copper, so the checker does not see them.
     pub guards: Vec<(u32, u64, u64, u64, u64)>,
+    /// Height of each layer over the ground nearest to it.
+    pub height: Vec<u64>,
+    /// Layers with no plane between them, and how far apart they are.
+    pub near: Vec<(usize, usize, u64)>,
+    /// Fixed copper that makes or minds noise: (layers, x, y, hw, hh, minds, level).
+    pub hums: Vec<(u32, u64, u64, u64, u64, bool, u64)>,
 }
 
 impl Board {
@@ -193,8 +210,11 @@ pub fn load(path: &str) -> Result<Board, String> {
         terminals: Vec::new(),
         groups: Vec::new(),
         guards: Vec::new(),
+        height: Vec::new(),
+        near: Vec::new(),
+        hums: Vec::new(),
     };
-    b.nets.push(Net { name: String::from("(keepout)"), class: 0, pair: 0, follower: false, pour: false, zones: 0 });
+    b.nets.push(Net { name: String::from("(keepout)"), class: 0, pair: 0, follower: false, pour: false, zones: 0, short: 0, loud: 0, soft: 0, vias: 1, want: Vec::new(), price: Vec::new() });
     let mut grid_given = false;
     // (net, island) of each terminal so far.
     let mut islands: Vec<(u32, u64)> = Vec::new();
@@ -319,7 +339,14 @@ pub fn load(path: &str) -> Result<Board, String> {
                 None => return Err(err(line, "unknown class (define classes before nets)")),
             };
             let pour = line.words.len() > 4 && is(&line.words[4], "pour");
-            b.nets.push(Net { name: string(word(line, 2)?), class, pair: 0, follower: false, pour, zones: 0 });
+            b.nets.push(Net { name: string(word(line, 2)?), class, pair: 0, follower: false, pour, zones: 0,
+                short: 0,
+                loud: if b.classes[class].noisy { 100 } else { 0 },
+                soft: if b.classes[class].quiet { 100 } else { 0 },
+                vias: 1,
+                want: Vec::new(),
+                price: Vec::new(),
+            });
         } else if is(w, "zone") {
             let n = match b.net_by_name(word(line, 1)?) {
                 Some(n) => n,
@@ -396,6 +423,44 @@ pub fn load(path: &str) -> Result<Board, String> {
                 clr: b.hole_clearance,
             };
             b.fixed.push(hole);
+        } else if is(w, "elec") || is(w, "want") || is(w, "price") {
+            let n = match b.net_by_name(word(line, 1)?) {
+                Some(n) => n as usize,
+                None => return Err(err(line, "unknown net")),
+            };
+            if is(w, "elec") {
+                b.nets[n].short = num(line, 2)?.min(90);
+                b.nets[n].loud = num(line, 3)?.min(100);
+                b.nets[n].soft = num(line, 4)?.min(100);
+                b.nets[n].vias = num(line, 5)?;
+            } else {
+                let mut v = Vec::new();
+                let mut l = 0;
+                while l < b.layers.len() {
+                    v.push(num(line, 2 + l)?);
+                    l += 1;
+                }
+                if is(w, "want") {
+                    b.nets[n].want = v;
+                } else {
+                    b.nets[n].price = v;
+                }
+            }
+        } else if is(w, "height") {
+            let mut l = 0;
+            while l < b.layers.len() {
+                b.height.push(num(line, 1 + l)?.max(1));
+                l += 1;
+            }
+        } else if is(w, "near") {
+            let (l, m) = (num(line, 1)? as usize, num(line, 2)? as usize);
+            if l >= b.layers.len() || m >= b.layers.len() {
+                return Err(err(line, "no such layer"));
+            }
+            b.near.push((l, m, num(line, 3)?));
+        } else if is(w, "hum") {
+            let minds = is(word(line, 6)?, "soft");
+            b.hums.push((num(line, 1)? as u32, num(line, 2)?, num(line, 3)?, num(line, 4)?, num(line, 5)?, minds, num(line, 7)?));
         } else if is(w, "guard") {
             b.guards.push((num(line, 1)? as u32, num(line, 2)?, num(line, 3)?, num(line, 4)?, num(line, 5)?));
         } else if is(w, "keepout") {
@@ -428,6 +493,9 @@ pub fn load(path: &str) -> Result<Board, String> {
     }
     if !grid_given {
         b.grid0 = (b.area.x0, b.area.y0);
+    }
+    while b.height.len() < b.layers.len() {
+        b.height.push(200_000);
     }
     Ok(b)
 }

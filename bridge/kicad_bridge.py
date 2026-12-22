@@ -95,6 +95,155 @@ def ipc2221_width_mm(amps, copper_mm, external=True, rise_c=10.0):
     return area_mil2 / thick_mil * 0.0254
 
 
+# ---- What the electrical spec asks of the router (docs/ELECTRICAL.md)
+
+def net_specs(spec, names):
+    """The spec of each net, its patterns resolved: later entries add to earlier ones."""
+    out = {}
+    for pat, t in spec["nets"].items():
+        rx = re.compile(pat + r"\Z")
+        for n in names:
+            if rx.match(n):
+                u = out.setdefault(n, {})
+                for k, v in t.items():
+                    u[k] = {**u[k], **v} if isinstance(v, dict) and isinstance(u.get(k), dict) else v
+    return out
+
+
+def electrical_needs(path, board, pads, net_names, layers, board_path):
+    """From currents, switching speeds and noise limits to widths, vias, layer prices and levels."""
+    spec = json.load(open(path))
+    S = net_specs(spec, net_names)
+    names = [board.GetLayerName(l) for l in layers]
+    copper, diel = stackup(board_path)
+    nl = len(layers)
+    outer = (0, nl - 1)
+    t = [copper.get(n, 0.035 if k in outer else 0.0175) for k, n in enumerate(names)]
+    gaps = [d[1] for d in diel]
+    if len(gaps) != nl - 1:              # none in the file: JLC's usual four layers, or an even split
+        gaps = [0.2104, 1.065, 0.2104] if nl == 4 else [1.5 / max(1, nl - 1)] * (nl - 1)
+    z = [0.0]
+    for k in range(nl - 1):
+        z.append(z[-1] + gaps[k] + (t[k] + t[k + 1]) / 2)
+    ground = spec.get("ground", "GND")
+    bb = board.GetBoardEdgesBoundingBox()
+    planes = set()
+    for zone in board.Zones():
+        if not zone.GetIsRuleArea() and zone.GetNetname() == ground:
+            b = zone.GetBoundingBox()
+            if b.GetWidth() * b.GetHeight() >= 0.6 * bb.GetWidth() * bb.GetHeight():
+                planes |= {layers.index(l) for l in zone.GetLayerSet().CuStack() if l in layers}
+    inner = {k for k in planes if k not in outer}
+    height = []
+    for k in range(nl):
+        up = [min(abs(z[k] - z[q]) for q in inner if q < k)] if any(q < k for q in inner) else []
+        down = [min(abs(z[k] - z[q]) for q in inner if q > k)] if any(q > k for q in inner) else []
+        inv = sum(1 / h for h in up + down)
+        height.append(1 / inv if inv else 2 * z[-1])
+    near = [(k, k + 1, z[k + 1] - z[k]) for k in range(nl - 1)]
+    rho = 1.72e-5                       # ohm mm
+    rise = spec.get("heat_k", 10)
+    start, want, price, elec = {}, {}, {}, {}
+    by_net = {}
+    for p in pads:
+        by_net.setdefault(p.GetNetname(), []).append(p)
+    for n, s in S.items():
+        ps = by_net.get(n, [])
+        if n == ground or len(ps) < 2:
+            continue
+        cost = [100] * nl
+        vias = 1
+        c = s.get("current")
+        if c and c.get("from"):
+            avg, peak = c["avg"], c.get("max", c["avg"])
+            at = lambda p: (p.GetPosition().x / NM, p.GetPosition().y / NM)
+            label = lambda p: f"{p.GetParentFootprint().GetReference()}.{p.GetNumber()}"
+            to = c.get("to") or {}
+            src = [at(p) for p in ps if label(p) in c["from"]]
+            dst = [(at(p), to.get(label(p), 0)) for p in ps if label(p) in to]
+            if src and dst:
+                total = sum(w for _, w in dst)
+                far = lambda q: min(abs(q[0] - a[0]) + abs(q[1] - a[1]) for a in src)
+                # Current times distance, as if each load had its own track; the farthest as the run.
+                moment = max(far(q) * (peak * w / total) for q, w in dst) + 0.5 * sum(far(q) * peak * w / total for q, w in dst) * (len(dst) > 1)
+                share = avg * max(w for _, w in dst) / total if len(dst) > 1 else avg
+                w = []
+                for k in range(nl):
+                    heat = ipc2221_width_mm(avg, t[k], k in outer, 0.6 * rise)
+                    drop = rho * moment / (t[k] * 0.6 * c["drop_mv"] * 1e-3) if c.get("drop_mv") else 0
+                    w.append(min(5.0, max(heat, drop)))
+                want[n] = [int(x * 1000) * 1000 for x in w]
+                small = min(min(p.GetSize(p.GetPrincipalLayer()).x, p.GetSize(p.GetPrincipalLayer()).y) for p in ps) / NM
+                start[n] = int(min(w[0], 0.9 * small, 0.8) / 0.05) * 50000
+                thin = max(t)
+                cost = [min(300, int(100 * thin / x)) for x in t]
+                barrel = math.pi * (0.3 + 0.02) * 0.02 * 1550.0031      # square mils of a 0.3 mm via's plating
+                one = 0.024 * (0.6 * rise) ** 0.44 * barrel ** 0.725
+                vias = max(1, min(6, math.ceil(max(share, 0.8 * avg) / one)))
+        sw = s.get("switch"); loud = soft = 0
+        if sw:
+            volts = sw.get("dv", 0) / sw["tr"] * 1e-9 + (0 if "at" in sw else 4 * sw.get("di", 0) / sw["tr"] * 1e-9)
+            loud = min(100, int(35 * math.sqrt(volts)))
+        if "noise_mv" in s:
+            r, cap = s.get("z", 50.0), s.get("c", 1e-11)
+            kept = 1 - math.exp(-25e-9 / (r * cap))
+            soft = min(100, int(5.5 * math.sqrt(kept * max(0.2, min(5, r / 1000)) * 1000 / s["noise_mv"])))
+            soft = soft if soft >= 5 else 0
+        if (s.get("fast") or soft or loud) and inner:
+            for k in range(nl):
+                # Ground in the track's own layer is beside it, not under it.
+                if not any(q in planes for q in (k - 1, k + 1)):
+                    cost[k] = cost[k] * (3 if s.get("fast") else 2)
+        short = 60 if "nh" in s else 40 if soft >= 20 else 30 if loud >= 30 else 0
+        elec[n] = (short, loud, soft, vias)
+        if cost != [100] * nl:
+            price[n] = cost
+    return dict(S=S, start=start, want=want, price=price, elec=elec, height=height, near=near)
+
+
+def write_needs(o, needs, board, pads, ids, layers, pours, lx, ly, step):
+    o.add("height", *[int(h * NM) for h in needs["height"]])
+    for a, b, d in needs["near"]:
+        o.add("near", a, b, int(d * NM))
+    for n, (short, loud, soft, vias) in sorted(needs["elec"].items()):
+        if n in ids:
+            o.add("elec", safe_name(n), short, loud, soft, vias)
+    for word in ("want", "price"):
+        for n, v in sorted(needs[word].items()):
+            if n in ids and n not in pours:
+                o.add(word, safe_name(n), *v)
+    # Copper that stays put makes and minds noise too: pads, and the pours of switching nets.
+    for p in pads:
+        e = needs["elec"].get(p.GetNetname())
+        if e and (e[1] or e[2]):
+            bits = layer_bits(board, layers, p.IsOnLayer)
+            hw, hh, r = pad_shape(p, p.GetPrincipalLayer()); pos = p.GetPosition()
+            for level, kind in ((e[1], "loud"), (e[2], "soft")):
+                if level and bits:
+                    o.add("hum", bits, lx(pos.x), ly(pos.y), hw + r, hh + r, kind, level)
+    noisy = [n for n in pours if needs["elec"].get(n, (0, 0, 0, 0))[1]]
+    if noisy:
+        pcbnew.ZONE_FILLER(board).Fill(board.Zones())
+        for z in board.Zones():
+            if z.GetIsRuleArea() or z.GetNetname() not in noisy:
+                continue
+            for lid in z.GetLayerSet().CuStack():
+                if lid in layers and z.GetFilledPolysList(lid).OutlineCount():
+                    k = layers.index(lid)
+                    # A pour is heard on the layers beside it as well, if no plane lies between.
+                    bits = 1 << k
+                    for a, b, _ in needs["near"]:
+                        bits |= (1 << b if a == k else 0) | (1 << a if b == k else 0)
+                    for (x0, y0, x1, y1) in polygon_rects(z.GetFilledPolysList(lid), step):
+                        o.add("hum", bits, lx((x0 + x1) // 2), ly((y0 + y1) // 2), (x1 - x0 + 1) // 2, (y1 - y0 + 1) // 2, "loud", needs["elec"][z.GetNetname()][1])
+    # The loop that carries a switching stage's fast current is the loudest spot of all.
+    for p in pads:
+        sw = needs["S"].get(p.GetNetname(), {}).get("switch", {})
+        if f"{p.GetParentFootprint().GetReference()}.{p.GetNumber()}" in sw.get("at", []):
+            pos = p.GetPosition(); half = int(1.5 * NM)
+            o.add("hum", (1 << len(layers)) - 1, lx(pos.x), ly(pos.y), half, half, "loud", 100)
+
+
 class Out:
     def __init__(self):
         self.lines = []
@@ -366,6 +515,7 @@ def export(args):
         prio[n] = int(v)
     used = {}
     net_class = {}
+    needs = electrical_needs(args.elec, board, pads, net_names, layers, args.board) if args.elec else None
     for n in net_names:
         cname = resolve_class(n, patterns, explicit) if patterns or explicit else (board.FindNet(n).GetNetClassName() or "Default")
         cname = cname.split(",")[0]
@@ -377,6 +527,10 @@ def export(args):
             base = kclasses[cname]
             key = f"{cname}_I{currents[n]:g}A"
             used[key] = (base, max(base.GetTrackWidth(), int(math.ceil(need / 1000) * 1000)), cname)
+            net_class[n] = key
+        elif needs and needs["start"].get(n, 0) > kclasses[cname].GetTrackWidth() and n not in pours:
+            key = f"{cname}_W{needs['start'][n] // 1000}"
+            used[key] = (kclasses[cname], needs["start"][n], cname)
             net_class[n] = key
         else:
             used.setdefault(cname, (kclasses[cname], kclasses[cname].GetTrackWidth(), cname))
@@ -411,6 +565,8 @@ def export(args):
         o.add(*words)
     for n in net_names:
         o.add("net", ids[n], safe_name(n), safe_name(net_class[n]), *(["pour"] if n in pours else []))
+    if needs:
+        write_needs(o, needs, board, pads, ids, layers, pours, lx, ly, max(pitch // 2, 50_000))
     # Which layers each poured net has a zone on: a pad of it on none of them needs a via down.
     zone_layers = {}
     for z in board.Zones():
@@ -476,7 +632,7 @@ def export(args):
         if bits:
             first = next(lid for lid in layers if p.IsOnLayer(lid))
             hw, hh, r = pad_shape(p, first)
-            clr = kclasses[net_class[net].split("_I")[0]].GetClearance() if net in net_class else ds.m_MinClearance
+            clr = used[net_class[net]][0].GetClearance() if net in net_class else ds.m_MinClearance
             lc = p.GetLocalClearance()
             if lc:
                 clr = max(clr, lc)
@@ -520,7 +676,7 @@ def export(args):
                 near = min(tie_pads, key=lambda p: (p.GetPosition().x - cx) ** 2 + (p.GetPosition().y - cy) ** 2)
                 net = near.GetNetname()
             nid = ids.get(net, 0)
-            clr = kclasses[net_class[net].split("_I")[0]].GetClearance() if net in net_class else ds.m_MinClearance
+            clr = used[net_class[net]][0].GetClearance() if net in net_class else ds.m_MinClearance
             o.add("item", nid, bit, lx(cx), ly(cy), (x1 - x0 + 1) // 2, (y1 - y0 + 1) // 2, 0, clr)
             if tie_pads:
                 # KiCad gives the bridge no net, so a via of either tied net that lands on it breaks
@@ -622,7 +778,7 @@ def export(args):
         if not kept(net):
             continue
         nid = ids.get(net, 0)
-        clr = kclasses[net_class[net].split("_I")[0]].GetClearance() if net in net_class else ds.m_MinClearance
+        clr = used[net_class[net]][0].GetClearance() if net in net_class else ds.m_MinClearance
         tag = "pad" if (args.keep == "all" and nid and net not in pours) else "item"
         if t.GetClass() == "PCB_VIA":
             pos = t.GetPosition()
@@ -996,6 +1152,7 @@ def main():
     e.add_argument("--noisy", action="append", default=[])
     e.add_argument("--quiet", action="append", default=[])
     e.add_argument("--current", action="append", default=[])
+    e.add_argument("--elec", help="the board's electrical spec (docs/ELECTRICAL.md)")
     e.add_argument("--match", action="append", default=[])
     e.add_argument("--pair", action="append", default=[])
     i = sub.add_parser("import")

@@ -58,7 +58,9 @@ impl Router {
                     k += 1;
                     continue;
                 }
-                let r = self.b.width(n, l) / 2;
+                let own = self.nets[net].locked.len();
+                let half_at = |k: usize| if w < own { self.b.width(n, l) / 2 } else { self.half_width(net, w - own, k, l) };
+                let r = half_at(k);
                 if i != i2 && j != j2 {
                     let (x2, y2) = self.g.center(i2, j2);
                     let cx = if x < x2 { x + half } else { x2 + half };
@@ -76,7 +78,7 @@ impl Router {
                     let (a, b, c) = self.g.ijl(wire[e] as usize);
                     let (a2, b2, c2) = self.g.ijl(wire[e + 1] as usize);
                     let same = c == c2 && ((j == j2 && b == b2 && b == j) || (i == i2 && a == a2 && a == i));
-                    if !same {
+                    if !same || half_at(e) != r {
                         break;
                     }
                     e += 1;
