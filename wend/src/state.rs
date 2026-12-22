@@ -111,6 +111,10 @@ fn set_param(p: &mut Params, key: &[u8], v: u64) {
         p.trim_hist = v as u32;
     } else if is(key, "trim_wrong") {
         p.trim_wrong = v;
+    } else if is(key, "shake") {
+        p.shake = v as u32;
+    } else if is(key, "shake_victims") {
+        p.shake_victims = v as u32;
     }
 }
 

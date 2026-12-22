@@ -36,7 +36,7 @@ Writes into DIR (default `out`): state.ws, routes.wr, metrics.txt, report.txt, a
 when it pauses. Exit 0 done; 3 paused (read DIR/ask.md, write hints, resume); 4 done with
 nets left unrouted; 2 the checker refused; 1 error.
 
-Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost rip_rounds rip_victims incremental local_iters via_trim trim_hist trim_wrong.
+Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost rip_rounds rip_victims incremental local_iters via_trim trim_hist trim_wrong shake shake_victims.
 ";
 
 const DONE: i32 = 0;
@@ -186,9 +186,9 @@ fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)
 }
 
 /// The keys `--set` takes, as `apply_sets` reads them.
-const SET_KEYS: [&str; 18] = [
+const SET_KEYS: [&str; 20] = [
     "seed", "via_cost", "wrong_dir", "pres", "pres_growth", "hist_step", "iters", "max_iters", "stall", "stall_limit", "noise_cost",
-    "rip_rounds", "rip_victims", "incremental", "local_iters", "via_trim", "trim_hist", "trim_wrong",
+    "rip_rounds", "rip_victims", "incremental", "local_iters", "via_trim", "trim_hist", "trim_wrong", "shake", "shake_victims",
 ];
 
 fn check_sets(sets: &Vec<(String, u64)>) -> Result<(), String> {
@@ -241,6 +241,10 @@ fn apply_sets(p: &mut Params, sets: &Vec<(String, u64)>) {
             p.trim_hist = v as u32;
         } else if text::same(k, "trim_wrong") {
             p.trim_wrong = v;
+        } else if text::same(k, "shake") {
+            p.shake = v as u32;
+        } else if text::same(k, "shake_victims") {
+            p.shake_victims = v as u32;
         }
     }
 }
@@ -343,6 +347,9 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
     let mut trimmed = r.trim_vias(&order, r.p.via_trim, 3);
     report.append(&mut trimmed);
     lap(&mut clock, &mut times, "trim");
+    let mut shaken = r.shake(&order, r.p.via_trim, r.p.shake, r.p.shake_victims as usize);
+    report.append(&mut shaken);
+    lap(&mut clock, &mut times, "shake");
     let mut groups = r.match_lengths();
     report.append(&mut groups);
     // The checker decides. If it refuses, give up the nets it names and ask again.

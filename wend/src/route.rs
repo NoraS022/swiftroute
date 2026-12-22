@@ -85,13 +85,17 @@ pub struct Params {
     pub trim_hist: u32,
     /// In via trimming: the wrong-direction surcharge, in percent, in place of `wrong_dir`.
     pub trim_wrong: u64,
+    /// Rounds of `shake`, the group moves that save vias after trimming. 0 turns it off.
+    pub shake: u32,
+    /// The most other nets one `shake` move may disturb.
+    pub shake_victims: u32,
 }
 
 impl Params {
     pub fn default() -> Params {
         Params {
             seed: 1,
-            via_cost: 1600,
+            via_cost: 3200,
             wrong_dir: 60,
             pres: 50,
             pres_growth: 120,
@@ -105,9 +109,11 @@ impl Params {
             rip_victims: 3,
             incremental: 1,
             local_iters: 30,
-            via_trim: 8,
+            via_trim: 4,
             trim_hist: 1,
-            trim_wrong: 60,
+            trim_wrong: 5,
+            shake: 4,
+            shake_victims: 3,
         }
     }
 }
@@ -122,6 +128,9 @@ pub struct Router {
     pub victims: usize,
     /// Drill room taken by the vias of the net being routed now (per plane cell), so that its
     /// own vias keep hole clearance from each other; cleared after each net.
+    /// For each class, layer, victim and step direction ((dj + 1) * 3 + di + 1): the claim
+    /// offsets that the cell one step back doesn't cover. Direction 4 (no step) has them all.
+    edge: Vec<Vec<(i32, i32)>>,
     own_drill: Vec<u16>,
     own_list: Vec<u32>,
     pub hist: Vec<u32>,
@@ -143,62 +152,175 @@ pub struct Router {
     pub hard: bool,
     /// Set by via trimming when history cost should not count.
     skip_hist: bool,
+    /// Set by `shake`: a net that finds no way near its pads doesn't search the whole board.
+    near_only: bool,
+    /// The most a path may cost; the search gives up beyond it.
+    limit: u64,
+    /// The most a whole net may cost when rerouted, in `shake`; sets `limit`.
+    budget: u64,
     /// During a local negotiation, the claims of the nets taking part (indexed as `claims`): with
     /// `hard`, only claims beyond these are walls, so those nets may still share and negotiate.
     local: Vec<u16>,
     local_on: bool,
     // Scratch for the search.
-    cost: Vec<u64>,
-    from: Vec<u32>,
-    seen: Vec<u32>,
+    nodes: Vec<Node>,
     target: Vec<u32>,
     search_epoch: u32,
-    heap: Vec<(u64, u32)>,
+    heap: Queue,
 }
 
 const NONE: u32 = u32::MAX;
 const ORTH: u64 = 100;
 const DIAG: u64 = 141;
 
-fn heap_push(h: &mut Vec<(u64, u32)>, item: (u64, u32)) {
-    h.push(item);
-    let mut k = h.len() - 1;
-    while k > 0 {
-        let parent = (k - 1) / 2;
-        if h[parent].0 <= h[k].0 {
-            break;
+/// The search's record of a cell: valid when `seen` is the current epoch.
+#[derive(Clone, Copy)]
+struct Node {
+    cost: u64,
+    from: u32,
+    seen: u32,
+}
+
+/// A lower bound on the price from a cell to the nearest target, for the search.
+struct Bound {
+    boxes: Vec<(usize, usize, usize, usize)>,
+    /// Per layer, the least price of a step across, down and aslant, staying on that layer.
+    on: Vec<(u64, u64, u64)>,
+    /// The same, over all layers.
+    any: (u64, u64, u64),
+    /// Per layer, the vias a way must pay for if it leaves the layer.
+    leave: Vec<u64>,
+    on_target: Vec<bool>,
+}
+
+impl Bound {
+    fn new(step: &Vec<[u64; 9]>, on_target: &Vec<bool>, via: u64, boxes: Vec<(usize, usize, usize, usize)>) -> Bound {
+        let least = |a: u64, b: u64| if a < b { a } else { b };
+        let mut on = Vec::new();
+        let mut any = (u64::MAX, u64::MAX, u64::MAX);
+        let mut count = 0;
+        for s in step {
+            // Going straight can also be done aslant, and a slant step as two straight ones.
+            let slant = least(least(s[0], s[2]), least(s[6], s[8]));
+            let across = least(least(s[3], s[5]), slant);
+            let down = least(least(s[1], s[7]), slant);
+            let e = (across, down, least(slant, across + down));
+            on.push(e);
+            any = (least(any.0, e.0), least(any.1, e.1), least(any.2, e.2));
         }
-        h.swap(parent, k);
-        k = parent;
+        for &t in on_target {
+            if t {
+                count += 1;
+            }
+        }
+        // From a target layer: out and back, two vias, unless another layer has targets too.
+        // From any other layer: at least one.
+        let mut leave = Vec::new();
+        for &t in on_target {
+            leave.push(if t && count == 1 { 2 * via } else { via });
+        }
+        Bound { boxes, on, any, leave, on_target: on_target.clone() }
+    }
+
+    fn at(&self, i: usize, j: usize, l: usize) -> u64 {
+        let mut best = u64::MAX;
+        for b in &self.boxes {
+            let dx = if i < b.0 { b.0 - i } else if i > b.2 { i - b.2 } else { 0 } as u64;
+            let dy = if j < b.1 { b.1 - j } else if j > b.3 { j - b.3 } else { 0 } as u64;
+            let mut h = self.leave[l] + way(dx, dy, self.any);
+            if self.on_target[l] {
+                let stay = way(dx, dy, self.on[l]);
+                if stay < h {
+                    h = stay;
+                }
+            }
+            if h < best {
+                best = h;
+            }
+        }
+        if best == u64::MAX { 0 } else { best }
     }
 }
 
-fn heap_pop(h: &mut Vec<(u64, u32)>) -> Option<(u64, u32)> {
-    if h.is_empty() {
-        return None;
+fn way(dx: u64, dy: u64, e: (u64, u64, u64)) -> u64 {
+    if dx < dy { dx * e.2 + (dy - dx) * e.1 } else { dy * e.2 + (dx - dy) * e.0 }
+}
+
+/// A queue for a search that takes cells in rising price: an entry's bucket is the highest bit in
+/// which its price differs from the last one taken. Prices are kept to 1/16 of a step's percent
+/// (`GRAIN`), which costs a path nothing that matters, and within a bucket the newest comes first,
+/// so the search runs ahead instead of filling ties.
+struct Queue {
+    buckets: Vec<Vec<(u64, u32)>>,
+    last: u64,
+    /// Which buckets hold something: bit b for bucket b, bucket 64 aside.
+    held: u64,
+}
+
+const GRAIN: u32 = 4;
+
+impl Queue {
+    fn new() -> Queue {
+        let mut buckets = Vec::new();
+        let mut b = 0;
+        while b < 64 {
+            buckets.push(Vec::new());
+            b += 1;
+        }
+        Queue { buckets, last: 0, held: 0 }
     }
-    let last = h.len() - 1;
-    h.swap(0, last);
-    let top = h.pop();
-    let n = h.len();
-    let mut k = 0;
-    loop {
-        let a = 2 * k + 1;
-        let b = a + 1;
-        let mut m = k;
-        if a < n && h[a].0 < h[m].0 {
-            m = a;
+
+    fn clear(&mut self) {
+        for b in self.buckets.iter_mut() {
+            b.clear();
         }
-        if b < n && h[b].0 < h[m].0 {
-            m = b;
-        }
-        if m == k {
-            break;
-        }
-        h.swap(k, m);
-        k = m;
+        self.last = 0;
+        self.held = 0;
     }
-    top
+
+    fn push(&mut self, price: u64, c: u32) {
+        let mut key = price >> GRAIN;
+        if key < self.last {
+            key = self.last;
+        }
+        let b = 64 - (key ^ self.last).leading_zeros() as usize;
+        self.buckets[b].push((key, c));
+        self.held |= 1u64 << b;
+    }
+
+    fn pop(&mut self) -> Option<(u64, u32)> {
+        if self.held == 0 {
+            return None;
+        }
+        if self.held & 1 == 0 {
+            // Bucket 0 (price = last) is empty: move up to the lowest price left.
+            let b = self.held.trailing_zeros() as usize;
+            let mut moved = std::mem::take(&mut self.buckets[b]);
+            self.held &= !(1u64 << b);
+            let mut low = u64::MAX;
+            for e in &moved {
+                if e.0 < low {
+                    low = e.0;
+                }
+            }
+            self.last = low;
+            for e in &moved {
+                let b = 64 - (e.0 ^ low).leading_zeros() as usize;
+                self.buckets[b].push(*e);
+                self.held |= 1u64 << b;
+            }
+            moved.clear();
+            self.buckets[b] = moved; // keep its room
+        }
+        let e = self.buckets[0].pop();
+        if self.buckets[0].is_empty() {
+            self.held &= !1;
+        }
+        match e {
+            Some((key, c)) => Some((key << GRAIN, c)),
+            None => None,
+        }
+    }
 }
 
 fn absdiff(a: usize, b: usize) -> u64 {
@@ -239,6 +361,7 @@ impl Router {
             maps,
             claims: vec![0; cells * 2 * b_classes],
             victims: 2 * b_classes,
+            edge: Vec::new(),
             own_drill: vec![0; plane],
             own_list: Vec::new(),
             hist: vec![0; cells],
@@ -257,15 +380,17 @@ impl Router {
             since_best: 0,
             hard: false,
             skip_hist: false,
+            near_only: false,
+            limit: u64::MAX,
+            budget: u64::MAX,
             local: Vec::new(),
             local_on: false,
-            cost: vec![0; cells],
-            from: vec![NONE; cells],
-            seen: vec![0; cells],
+            nodes: vec![Node { cost: 0, from: NONE, seen: 0 }; cells],
             target: vec![0; cells],
             search_epoch: 0,
-            heap: Vec::new(),
+            heap: Queue::new(),
         };
+        r.make_edges();
         r.apply_static_hints();
         r.find_access();
         let mut n = 1;
@@ -697,6 +822,46 @@ impl Router {
         }
     }
 
+    /// Fills `edge` from the claim offsets.
+    fn make_edges(&mut self) {
+        let mut k = 0;
+        while k < self.b.classes.len() {
+            let mut l = 0;
+            while l < self.g.nl {
+                let mut v = 0;
+                while v < self.victims {
+                    let mut dir = 0;
+                    while dir < 9 {
+                        let di = (dir % 3) as i32 - 1;
+                        let dj = (dir / 3) as i32 - 1;
+                        let mut out = Vec::new();
+                        for &(x, y) in &self.maps.claim[k][l][v] {
+                            // The same spot, seen from the cell one step back.
+                            let old = (x + di, y + dj);
+                            let mut covered = false;
+                            if dir != 4 {
+                                for &o in &self.maps.claim[k][l][v] {
+                                    if o == old {
+                                        covered = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if !covered {
+                                out.push((x, y));
+                            }
+                        }
+                        self.edge.push(out);
+                        dir += 1;
+                    }
+                    v += 1;
+                }
+                l += 1;
+            }
+            k += 1;
+        }
+    }
+
     pub fn add_claims(&mut self, net: usize) {
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {
@@ -711,18 +876,36 @@ impl Router {
         let cells = self.g.cells() as i64;
         let mut list = Vec::new();
         let touched = self.touched(net);
+        // Neighbouring cells of a wire claim nearly the same surroundings, so after a step only
+        // the offsets the last cell didn't cover are new. `edge` holds those for each direction.
+        let mut last: Option<(usize, usize, usize)> = None;
         for &t in &touched {
             let (i, j, l) = self.g.ijl(t as usize);
+            let mut dir = 4; // the whole disc
+            if let Some((i0, j0, l0)) = last {
+                let di = i as i64 - i0 as i64;
+                let dj = j as i64 - j0 as i64;
+                if l == l0 && di >= -1 && di <= 1 && dj >= -1 && dj <= 1 {
+                    dir = ((dj + 1) * 3 + di + 1) as usize;
+                }
+            }
+            if dir == 4 && last == Some((i, j, l)) {
+                continue;
+            }
+            last = Some((i, j, l));
             let mut v = 0;
             while v < self.victims {
-                let offs = self.maps.claim[k][l][v].clone();
-                for &(di, dj) in &offs {
+                let slot = ((k * self.g.nl + l) * self.victims + v) * 9 + dir;
+                let mut o = 0;
+                while o < self.edge[slot].len() {
+                    let (di, dj) = self.edge[slot][o];
                     let ii = i as i64 + di as i64;
                     let jj = j as i64 + dj as i64;
                     if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
                         let at = v as i64 * cells + self.g.at(ii as usize, jj as usize, l) as i64;
                         self.mark(at, &mut list);
                     }
+                    o += 1;
                 }
                 v += 1;
             }
@@ -840,8 +1023,8 @@ impl Router {
 
     // ---- The search
 
-    fn step_cost(&self, net: u32, c: usize, diag: bool, di: i64, dj: i64, l: usize, corners: (usize, usize)) -> u64 {
-        let k = self.class(net);
+    fn step_base(&self, net: u32, k: usize, l: usize, di: i64, dj: i64) -> u64 {
+        let diag = di != 0 && dj != 0;
         let mut base = if diag { DIAG } else { ORTH };
         let mut dir = self.b.layers[l].dir;
         if self.p.dir_mode == 1 {
@@ -853,160 +1036,225 @@ impl Router {
             base = base * (100 + if diag { self.p.wrong_dir / 2 } else { self.p.wrong_dir }) / 100;
         }
         base = base * self.b.classes[k].layer_cost[l] as u64 / 100;
-        base = base * self.hints.layer_pct(net, l) / 100;
-        let mut cong = self.load(net, c);
-        if diag {
-            cong += self.load(net, corners.0) + self.load(net, corners.1);
-        }
-        let h = if self.skip_hist { 0 } else { self.hist[c] as u64 };
-        let mut cost = (base + h) * (100 + self.p.pres * cong) / 100;
-        if self.b.class_of(net).quiet {
-            cost += self.noise[c] as u64 * self.p.noise_cost;
-        }
-        if self.couple[c] != 0 {
-            cost = cost * self.p.couple_pct / 100;
-        }
-        cost += self.extra[c] as u64 + self.hints.avoid_cost(net, &self.g, c);
-        if cost == 0 { 1 } else { cost }
+        base * self.hints.layer_pct(net, l) / 100
     }
 
     /// The cheapest path from any source to any marked target, inside the window. The heuristic is
     /// the octile distance to the targets' bounding box, which never overestimates.
     fn search(&mut self, net: u32, sources: &Vec<u32>, targets: &Vec<u32>, window: (usize, usize, usize, usize)) -> Option<Vec<u32>> {
-        self.search_epoch = self.search_epoch.wrapping_add(1);
+        self.search_epoch = self.search_epoch.wrapping_add(2);
         if self.search_epoch == 0 {
-            self.search_epoch = 1;
+            self.search_epoch = 2;
             let mut k = 0;
-            while k < self.seen.len() {
-                self.seen[k] = 0;
+            while k < self.nodes.len() {
+                self.nodes[k].seen = 0;
                 self.target[k] = 0;
                 k += 1;
             }
         }
+        // A node is open when `seen` is `ep` (even), taken when it is `ep + 1`.
         let ep = self.search_epoch;
         let (wi0, wj0, wi1, wj1) = window;
-        let mut ti0 = usize::MAX;
-        let mut tj0 = usize::MAX;
-        let mut ti1 = 0;
-        let mut tj1 = 0;
+        let nx = self.g.nx;
+        let nl = self.g.nl;
+        let cells = self.g.cells();
+        let plane_cells = nx * self.g.ny;
+        let k = self.class(net);
+        // What a step costs on each layer before congestion, by direction as in `edge`.
+        let mut step = vec![[0u64; 9]; nl];
+        let mut l = 0;
+        while l < nl {
+            let mut d = 0;
+            while d < 9 {
+                if d != 4 {
+                    step[l][d] = self.step_base(net, k, l, d as i64 % 3 - 1, d as i64 / 3 - 1);
+                }
+                d += 1;
+            }
+            l += 1;
+        }
+        let via_base = self.p.via_cost * self.hints.via_pct(net) / 100;
+        // Targets, as boxes around each group of cells that lie together.
+        let mut boxes: Vec<(usize, usize, usize, usize)> = Vec::new();
+        let mut on_target = vec![false; nl];
         for &t in targets {
             self.target[t as usize] = ep;
-            let (i, j, _) = self.g.ijl(t as usize);
-            ti0 = grid::min(ti0, i);
-            tj0 = grid::min(tj0, j);
-            ti1 = grid::max(ti1, i);
-            tj1 = grid::max(tj1, j);
-        }
-        let min_step = ORTH * self.min_layer_pct(net) / 100;
-        self.heap.clear();
-        for &s in sources {
-            let s = s as usize;
-            self.seen[s] = ep;
-            self.cost[s] = 0;
-            self.from[s] = NONE;
-            let h = self.guess(s, (ti0, tj0, ti1, tj1), min_step);
-            heap_push(&mut self.heap, (h, s as u32));
-        }
-        let nx = self.g.nx;
-        let ny = self.g.ny;
-        let nl = self.g.nl;
-        let mut found = NONE;
-        let mut heap = std::mem::take(&mut self.heap);
-        while let Some((f, c32)) = heap_pop(&mut heap) {
-            let c = c32 as usize;
-            let (i, j, l) = self.g.ijl(c);
-            let here = self.cost[c];
-            if f > here + self.guess(c, (ti0, tj0, ti1, tj1), min_step) {
-                continue; // a stale entry
+            let (i, j, l) = self.g.ijl(t as usize);
+            on_target[l] = true;
+            let mut put = false;
+            for b in boxes.iter_mut() {
+                if i + 4 >= b.0 && i <= b.2 + 4 && j + 4 >= b.1 && j <= b.3 + 4 {
+                    *b = (grid::min(b.0, i), grid::min(b.1, j), grid::max(b.2, i), grid::max(b.3, j));
+                    put = true;
+                    break;
+                }
             }
+            if !put {
+                boxes.push((i, j, i, j));
+            }
+        }
+        while boxes.len() > 12 {
+            // Too many to look at for every cell: one box around them all.
+            let mut all = boxes[0];
+            for b in &boxes {
+                all = (grid::min(all.0, b.0), grid::min(all.1, b.1), grid::max(all.2, b.2), grid::max(all.3, b.3));
+            }
+            boxes = vec![all];
+        }
+        let far = Bound::new(&step, &on_target, via_base, boxes);
+        let mut heap = std::mem::replace(&mut self.heap, Queue::new());
+        let mut nodes = std::mem::take(&mut self.nodes);
+        heap.clear();
+        for &s in sources {
+            let c = s as usize;
+            nodes[c] = Node { cost: 0, from: NONE, seen: ep };
+            let (i, j, l) = self.g.ijl(c);
+            heap.push(far.at(i, j, l), s);
+        }
+        let allow = &self.maps.allow[k][..];
+        let steps = &self.maps.step[k][..];
+        let tracks = &self.claims[2 * k * cells..(2 * k + 1) * cells];
+        let vias = &self.claims[(2 * k + 1) * cells..(2 * k + 2) * cells];
+        let none: [u16; 0] = [];
+        let own_tracks = if self.local_on { &self.local[2 * k * cells..(2 * k + 1) * cells] } else { &none[..] };
+        let quiet = self.b.class_of(net).quiet;
+        let avoids = !self.hints.avoids.is_empty();
+        let pres = self.p.pres;
+        let walled = |c: usize| -> bool {
+            tracks[c] > (if self.local_on { own_tracks[c] } else { 0 })
+        };
+        let mut found = NONE;
+        while let Some((f, c32)) = heap.pop() {
+            if f > self.limit {
+                break; // no way within the price allowed
+            }
+            let c = c32 as usize;
+            let l = c / plane_cells;
+            let plane = c - l * plane_cells;
+            let j = plane / nx;
+            let i = plane - j * nx;
+            if nodes[c].seen != ep {
+                continue; // taken already, at a better price
+            }
+            nodes[c].seen = ep + 1;
+            let here = nodes[c].cost;
             if self.target[c] == ep {
-                found = c as u32;
+                found = c32;
+                if self.limit != u64::MAX {
+                    self.limit = self.limit.saturating_sub(here);
+                }
                 break;
             }
             // Moves on this layer.
-            let mut dj = -1i64;
-            while dj <= 1 {
-                let mut di = -1i64;
-                while di <= 1 {
-                    if di == 0 && dj == 0 {
-                        di += 1;
-                        continue;
-                    }
-                    let ii = i as i64 + di;
-                    let jj = j as i64 + dj;
-                    if ii < wi0 as i64 || jj < wj0 as i64 || ii > wi1 as i64 || jj > wj1 as i64 || ii >= nx as i64 || jj >= ny as i64 {
-                        di += 1;
-                        continue;
-                    }
-                    let d = self.g.at(ii as usize, jj as usize, l);
-                    let diag = di != 0 && dj != 0;
-                    let corners = if diag {
-                        (self.g.at(ii as usize, j, l), self.g.at(i, jj as usize, l))
-                    } else {
-                        (d, d)
-                    };
-                    if !self.usable(net, d) || !self.step_ok(net, c, di, dj) {
-                        di += 1;
-                        continue;
-                    }
-                    if self.hard && (self.outside(net, d) > 0 || (diag && (self.outside(net, corners.0) > 0 || self.outside(net, corners.1) > 0))) {
-                        di += 1;
-                        continue;
-                    }
-                    let next = here + self.step_cost(net, d, diag, di, dj, l, corners);
-                    if self.seen[d] != ep || next < self.cost[d] {
-                        self.seen[d] = ep;
-                        self.cost[d] = next;
-                        self.from[d] = c as u32;
-                        let h = self.guess(d, (ti0, tj0, ti1, tj1), min_step);
-                        heap_push(&mut heap, (next + h, d as u32));
-                    }
-                    di += 1;
+            let mut dir = 0;
+            while dir < 9 {
+                let (di, dj) = (dir % 3, dir / 3); // one more than the step
+                let way = dir;
+                dir += 1;
+                if way == 4 || i + di < wi0 + 1 || j + dj < wj0 + 1 || i + di > wi1 + 1 || j + dj > wj1 + 1 {
+                    continue;
                 }
-                dj += 1;
+                let d = c + dj * nx + di - nx - 1;
+                let least = here + step[l][way];
+                let old = nodes[d];
+                if old.seen | 1 == ep + 1 && old.cost <= least {
+                    continue;
+                }
+                let a = allow[d];
+                if a != 0 && a != net {
+                    continue;
+                }
+                // As in `grid::step_key`: each step is stored under one of its two ends.
+                let key = match way {
+                    5 => c * 4,
+                    3 => d * 4,
+                    7 => c * 4 + 1,
+                    1 => d * 4 + 1,
+                    8 => c * 4 + 2,
+                    0 => d * 4 + 2,
+                    6 => c * 4 + 3,
+                    _ => d * 4 + 3,
+                };
+                let a = steps[key];
+                if a != 0 && a != net {
+                    continue;
+                }
+                let diag = way % 2 == 0;
+                let mut cong = tracks[d] as u64;
+                if self.hard && walled(d) {
+                    continue;
+                }
+                if diag {
+                    let e = c + di - 1;
+                    let g = c + dj * nx - nx;
+                    if self.hard && (walled(e) || walled(g)) {
+                        continue;
+                    }
+                    cong += tracks[e] as u64 + tracks[g] as u64;
+                }
+                let h = if self.skip_hist { 0 } else { self.hist[d] as u64 };
+                let mut cost = step[l][way] + h;
+                if cong != 0 {
+                    cost = cost * (100 + pres * cong) / 100;
+                }
+                if quiet {
+                    cost += self.noise[d] as u64 * self.p.noise_cost;
+                }
+                if self.couple[d] != 0 {
+                    cost = cost * self.p.couple_pct / 100;
+                }
+                cost += self.extra[d] as u64;
+                if avoids {
+                    cost += self.hints.avoid_cost(net, &self.g, d);
+                }
+                let next = here + if cost == 0 { 1 } else { cost };
+                if old.seen | 1 != ep + 1 || next < old.cost {
+                    nodes[d] = Node { cost: next, from: c32, seen: ep };
+                    heap.push(next + far.at(i + di - 1, j + dj - 1, l), d as u32);
+                }
             }
             // Vias to every other layer.
-            let plane = j * nx + i;
-            if nl > 1 && self.via_ok(net, plane) && !(self.hard && self.via_blocked(net, i, j)) {
+            let mut useful = false;
+            let mut m = 0;
+            while m < nl {
+                let n = nodes[m * plane_cells + plane];
+                if m != l && (n.seen | 1 != ep + 1 || n.cost > here + via_base) {
+                    useful = true;
+                }
+                m += 1;
+            }
+            if useful && self.via_ok(net, plane) && !(self.hard && self.via_blocked(net, i, j)) {
                 let mut cong = 0u64;
                 let mut m = 0;
                 while m < nl {
-                    cong += self.via_load(net, self.g.at(i, j, m));
+                    cong += vias[m * plane_cells + plane] as u64;
                     m += 1;
                 }
-                let k = self.class(net);
-                let base = self.p.via_cost * self.hints.via_pct(net) / 100;
-                let vcost = (base + self.hist[c] as u64) * (100 + self.p.pres * cong) / 100;
-                let _ = k;
+                let vcost = (via_base + self.hist[c] as u64) * (100 + pres * cong) / 100;
                 let mut m = 0;
                 while m < nl {
-                    if m != l {
-                        let d = self.g.at(i, j, m);
-                        if self.usable(net, d) {
-                            let next = here + vcost;
-                            if self.seen[d] != ep || next < self.cost[d] {
-                                self.seen[d] = ep;
-                                self.cost[d] = next;
-                                self.from[d] = c as u32;
-                                let h = self.guess(d, (ti0, tj0, ti1, tj1), min_step);
-                                heap_push(&mut heap, (next + h, d as u32));
-                            }
+                    let d = m * plane_cells + plane;
+                    if m != l && (allow[d] == 0 || allow[d] == net) {
+                        let next = here + vcost;
+                        if nodes[d].seen | 1 != ep + 1 || next < nodes[d].cost {
+                            nodes[d] = Node { cost: next, from: c32, seen: ep };
+                            heap.push(next + far.at(i, j, m), d as u32);
                         }
                     }
                     m += 1;
                 }
             }
         }
-        heap.clear();
-        self.heap = heap;
-        if found == NONE {
-            return None;
-        }
         let mut path = Vec::new();
         let mut c = found;
         while c != NONE {
             path.push(c);
-            c = self.from[c as usize];
+            c = nodes[c as usize].from;
+        }
+        self.heap = heap;
+        self.nodes = nodes;
+        if path.is_empty() {
+            return None;
         }
         path.reverse();
         Some(path)
@@ -1040,21 +1288,36 @@ impl Router {
 
     /// PathFinder among a few nets only: every other net's copper is a wall, these share and
     /// negotiate, from a fresh present cost. Returns whether they end clean, all joined.
-    fn negotiate_local(&mut self, set: &Vec<usize>, iters: u32) -> bool {
+    fn negotiate_local(&mut self, set: &Vec<usize>, iters: u32, pres: u64, cap: Option<u64>) -> bool {
         if self.local.len() != self.claims.len() {
             self.local = vec![0; self.claims.len()];
         }
         let saved_pres = self.p.pres;
-        self.p.pres = 50;
+        self.p.pres = pres;
         self.hard = true;
         self.local_on = true;
         for &m in set {
             self.local_add(m);
         }
         let mut clean = false;
+        let mut broke = false;
         let mut it = 0;
         while it < iters {
             for &m in set {
+                if let Some(most) = cap {
+                    // What m may cost: all the set may weigh, less what the others weigh now.
+                    let mut others = 0;
+                    for &o in set {
+                        if o != m {
+                            others += self.weight(o);
+                        }
+                    }
+                    if others >= most {
+                        broke = true;
+                        break;
+                    }
+                    self.budget = most - others;
+                }
                 let clash = self.clashes(m);
                 let open = self.nets[m].status != ROUTED || !self.joins_all(m);
                 if clash.is_empty() && !open {
@@ -1067,6 +1330,15 @@ impl Router {
                     self.reroute(m);
                 }
                 self.local_add(m);
+                if cap.is_some() && self.nets[m].status != ROUTED {
+                    broke = true;
+                    break;
+                }
+            }
+            self.budget = u64::MAX;
+            if broke {
+                clean = false;
+                break;
             }
             clean = true;
             for &m in set {
@@ -1081,9 +1353,20 @@ impl Router {
             if clean {
                 break;
             }
+            // Untangling a clash only makes nets longer: a set already past the cap won't come back.
+            if let Some(most) = cap {
+                let mut sum = 0;
+                for &m in set {
+                    sum += self.weight(m);
+                }
+                if sum >= most {
+                    break;
+                }
+            }
             self.p.pres = (self.p.pres * 130 / 100).min(100_000);
             it += 1;
         }
+        self.budget = u64::MAX;
         for &m in set {
             self.local_remove(m);
         }
@@ -1105,27 +1388,7 @@ impl Router {
         false
     }
 
-    fn min_layer_pct(&self, net: u32) -> u64 {
-        let k = self.class(net);
-        let mut m = 1000;
-        let mut l = 0;
-        while l < self.g.nl {
-            let v = self.b.classes[k].layer_cost[l] as u64 * self.hints.layer_pct(net, l) / 100;
-            if v < m {
-                m = v;
-            }
-            l += 1;
-        }
-        m
-    }
 
-    fn guess(&self, c: usize, b: (usize, usize, usize, usize), min_step: u64) -> u64 {
-        let (i, j, _) = self.g.ijl(c);
-        let dx = if i < b.0 { (b.0 - i) as u64 } else if i > b.2 { (i - b.2) as u64 } else { 0 };
-        let dy = if j < b.1 { (b.1 - j) as u64 } else if j > b.3 { (j - b.3) as u64 } else { 0 };
-        let (lo, hi) = if dx < dy { (dx, dy) } else { (dy, dx) };
-        (lo * DIAG + (hi - lo) * ORTH) * min_step / ORTH
-    }
 
     fn window(&self, net: usize, margin: usize) -> (usize, usize, usize, usize) {
         let mut i0 = usize::MAX;
@@ -1408,6 +1671,7 @@ impl Router {
             }
         }
         let mut wires = Vec::new();
+        self.limit = self.budget;
         let near = self.window(net, 12);
         let full = (0, 0, self.g.nx - 1, self.g.ny - 1);
         let mut w = 0;
@@ -1452,6 +1716,7 @@ impl Router {
             while tries < 8 {
                 let found = match self.search(net as u32, &tree, &targets, near) {
                     Some(p) => Some(p),
+                    None if self.near_only => None,
                     None => self.search(net as u32, &tree, &targets, full),
                 };
                 match found {
@@ -1592,10 +1857,10 @@ impl Router {
         }
         // Use `stamp` of the partner's last claim: those cells have the partner's epoch only if no
         // other net was claimed since, so recompute a fresh mark set instead.
-        self.search_epoch = self.search_epoch.wrapping_add(1);
+        self.search_epoch = self.search_epoch.wrapping_add(2);
         let ep = self.search_epoch;
         for &c in &claimed {
-            self.seen[c as usize] = ep;
+            self.nodes[c as usize].seen = ep;
         }
         for &c in &claimed {
             let (i, j, l) = self.g.ijl(c as usize);
@@ -1607,7 +1872,7 @@ impl Router {
                     let jj = j as i64 + dj;
                     if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
                         let at = self.g.at(ii as usize, jj as usize, l);
-                        if self.seen[at] != ep {
+                        if self.nodes[at].seen != ep {
                             self.couple[at] = 1;
                         }
                     }
@@ -1692,6 +1957,10 @@ impl Router {
         self.extend_net(net);
         self.mark_couple(net, false);
         if self.joins_all(net) {
+            self.add_claims(net);
+        } else if self.near_only {
+            // A `shake` move: over budget or boxed in, so the move is off.
+            self.nets[net].status = FAILED;
             self.add_claims(net);
         } else {
             self.reroute(net);
@@ -1915,6 +2184,11 @@ impl Router {
         for w in self.nets[net].wires.clone() {
             self.stamp_own_vias(net, &w);
         }
+        self.limit = self.budget;
+        if self.budget != u64::MAX {
+            // The wires that stay have spent their part of it.
+            self.limit = self.budget.saturating_sub(self.weight(net));
+        }
         let near = self.window(net, 12);
         let full = (0, 0, self.g.nx - 1, self.g.ny - 1);
         loop {
@@ -1936,6 +2210,7 @@ impl Router {
             while tries < 8 {
                 let found = match self.search(net as u32, &tree, &targets, near) {
                     Some(p) => Some(p),
+                    None if self.near_only => None,
                     None => self.search(net as u32, &tree, &targets, full),
                 };
                 match found {
@@ -2085,6 +2360,188 @@ impl Router {
         report
     }
 
+    /// What `shake` lowers: the price of a net's copper as the search counts it, congestion
+    /// aside. That is its steps, by layer and direction, plus its vias.
+    fn weight(&self, net: usize) -> u64 {
+        let k = self.class(net as u32);
+        let mut step = Vec::new();
+        let mut l = 0;
+        while l < self.g.nl {
+            let mut d = 0;
+            while d < 9 {
+                step.push(if d == 4 { 0 } else { self.step_base(net as u32, k, l, d as i64 % 3 - 1, d as i64 / 3 - 1) });
+                d += 1;
+            }
+            l += 1;
+        }
+        let mut sum = 0;
+        for w in &self.nets[net].wires {
+            let mut n = 0;
+            while n + 1 < w.len() {
+                let (i, j, l) = self.g.ijl(w[n] as usize);
+                let (i2, j2, l2) = self.g.ijl(w[n + 1] as usize);
+                if l == l2 {
+                    sum += step[l * 9 + (j2 + 1 - j) * 3 + (i2 + 1 - i)];
+                } else {
+                    sum += self.p.via_cost * self.hints.via_pct(net as u32) / 100;
+                }
+                n += 1;
+            }
+        }
+        sum
+    }
+
+    /// Group moves that save vias, once the board is routed. `trim_vias` moves one net among
+    /// walls; here a net (or one branch of it) may push through its neighbours at a price, and
+    /// it and the few nets it ran into then negotiate among themselves, every other net a wall.
+    /// The move stays only if all of them are whole and clean, with no more vias than before
+    /// and less total weight (length, plus each via at its price); otherwise it is undone. So
+    /// the board stays complete throughout. Rounds differ in the price of pushing through.
+    pub fn shake(&mut self, order: &Vec<usize>, factor: u64, rounds: u32, max_victims: usize) -> Vec<String> {
+        const PUSH: [u64; 4] = [400, 150, 1000, 60];
+        let mut report = Vec::new();
+        if factor == 0 || rounds == 0 {
+            return report;
+        }
+        let saved_params = (self.p.via_cost, self.p.wrong_dir);
+        self.p.via_cost = saved_params.0.saturating_mul(factor);
+        self.p.wrong_dir = self.p.trim_wrong;
+        // The board's history says where the whole board was crowded; these moves are local.
+        let cells = self.hist.len();
+        let history = std::mem::replace(&mut self.hist, vec![0; cells]);
+        let mut tries = 0usize;
+        let mut kept = 0usize;
+        let mut before = 0usize;
+        for &n in order {
+            before += self.vias(n).len();
+        }
+        self.near_only = true;
+        let mut idle = 0;
+        let mut round = 0;
+        while round < rounds && idle < PUSH.len() {
+            let push = PUSH[round as usize % PUSH.len()];
+            round += 1;
+            let mut gained = false;
+            for &n in order {
+                if !self.may_trim(n) || self.vias(n).is_empty() {
+                    continue;
+                }
+                tries += 1;
+                if self.shake_one(n, None, push, max_victims) {
+                    kept += 1;
+                    gained = true;
+                }
+                if self.nets[n].terms.len() < 3 {
+                    continue;
+                }
+                // One branch at a time: the wire that holds each via.
+                let mut seeds = Vec::new();
+                for w in &self.nets[n].wires {
+                    let mut k = 0;
+                    while k + 1 < w.len() {
+                        if self.g.ijl(w[k] as usize).2 != self.g.ijl(w[k + 1] as usize).2 {
+                            seeds.push(w[k]);
+                            break;
+                        }
+                        k += 1;
+                    }
+                }
+                for s in seeds {
+                    tries += 1;
+                    if self.shake_one(n, Some(s), push, max_victims) {
+                        kept += 1;
+                        gained = true;
+                    }
+                }
+            }
+            idle = if gained { 0 } else { idle + 1 };
+        }
+        self.near_only = false;
+        self.hist = history;
+        self.p.via_cost = saved_params.0;
+        self.p.wrong_dir = saved_params.1;
+        let mut after = 0usize;
+        for &n in order {
+            after += self.vias(n).len();
+        }
+        if kept > 0 {
+            report.push(format!("shook {} vias down to {}: kept {} of {} group moves in {} rounds", before, after, kept, tries, round));
+        }
+        report
+    }
+
+    /// One `shake` move: all of net `n`, or only the branches through cell `seed`.
+    fn shake_one(&mut self, n: usize, seed: Option<u32>, push: u64, max_victims: usize) -> bool {
+        let mut saved: Vec<(usize, Vec<Vec<u32>>, u8, String)> = Vec::new();
+        saved.push((n, self.nets[n].wires.clone(), self.nets[n].status, self.nets[n].why.clone()));
+        let own = self.weight(n);
+        let mut weight = own;
+        let mut vias = self.vias(n).len();
+        let pres = self.p.pres;
+        self.p.pres = push;
+        self.hard = false;
+        self.budget = own;
+        match seed {
+            Some(c) => self.reroute_branches(n, vec![c]),
+            None => self.reroute(n),
+        }
+        self.p.pres = pres;
+        self.budget = u64::MAX;
+        // Its neighbours can only lose by making way, so the net itself must gain.
+        let mut good = self.nets[n].status == ROUTED && self.joins_all(n) && self.weight(n) < own;
+        if good && !self.clashes(n).is_empty() {
+            let mut set = Vec::new();
+            let mut m = 1;
+            while m < self.nets.len() && good {
+                if m != n && !self.nets[m].claimed.is_empty() && !self.clashes(m).is_empty() {
+                    if set.len() >= max_victims || !self.may_trim(m) || !self.nets[m].locked.is_empty() {
+                        good = false;
+                    } else {
+                        weight += self.weight(m);
+                        vias += self.vias(m).len();
+                        saved.push((m, self.nets[m].wires.clone(), self.nets[m].status, self.nets[m].why.clone()));
+                        set.push(m);
+                    }
+                }
+                m += 1;
+            }
+            if good {
+                set.push(n);
+                good = self.negotiate_local(&set, 30, 100, Some(weight));
+                self.hard = false;
+                let mut c = 0;
+                while c < self.hist.len() {
+                    self.hist[c] = 0;
+                    c += 1;
+                }
+            }
+        }
+        if good {
+            let mut now = 0;
+            let mut now_vias = 0;
+            for e in &saved {
+                now += self.weight(e.0);
+                now_vias += self.vias(e.0).len();
+            }
+            good = now < weight && now_vias <= vias;
+        }
+        if !good {
+            for e in &saved {
+                self.remove_claims(e.0);
+            }
+            for e in saved {
+                let m = e.0;
+                self.nets[m].wires = e.1;
+                self.nets[m].status = e.2;
+                self.nets[m].why = e.3;
+                if !self.nets[m].wires.is_empty() || !self.nets[m].locked.is_empty() {
+                    self.add_claims(m);
+                }
+            }
+        }
+        good
+    }
+
     /// Whether via trimming may reroute a net: complete, routable, not a fan-out, not in a pair
     /// or a length group, no waypoints.
     fn may_trim(&self, n: usize) -> bool {
@@ -2211,7 +2668,7 @@ impl Router {
                         set.push(v);
                     }
                     self.settle(n);
-                    self.negotiate_local(&set, self.p.local_iters);
+                    self.negotiate_local(&set, self.p.local_iters, 50, None);
                     // Whatever still clashes is given up, wire by wire, as in `legalize`.
                     self.hard = true;
                     let _ = self.legalize(&set);

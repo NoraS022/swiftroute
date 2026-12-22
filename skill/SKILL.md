@@ -58,7 +58,7 @@ echo $?
 
 Every run writes `state.ws`, `routes.wr`, `metrics.txt` and `report.txt`. **A route is reported clean only if the verified checker accepts it.** The checker proves clearance between every pair of copper pieces, keepouts and the board edge, drill spacing, and the connectivity of every routed net. That holds whatever the router or your hints did.
 
-If clashes remain when negotiation ends, wend gives up single wires rather than whole nets. A net it cut appears in `report.txt` as `net NAME partial K of M pads joined`. Its kept copper is clean and stays on the board; only the missing pads need a hint, another run or hand routing. After legalisation wend repairs what it can through free room, and by ripping up and refitting a few low-priority nets; `report.txt` lists these as `repaired NAME` and `rerouted NAME through …`. Then it trims vias: each complete net is routed again alone with vias 8× dearer and kept if it needs fewer (`trimmed N vias …`; `--set via_trim=0` turns this off). The line `negotiated N iterations; …` says how far negotiation got. On a dense board the default run takes minutes; `--set iters=40 --set pres_growth=150 --set stall=8` gives the older, faster and weaker run. The `time …` lines at the end of `report.txt` show where the time went. `--tries 4` routes four seeds on four threads and keeps the best: about 1–2 more nets on a congested board, for 4× the memory.
+If clashes remain when negotiation ends, wend gives up single wires rather than whole nets. A net it cut appears in `report.txt` as `net NAME partial K of M pads joined`. Its kept copper is clean and stays on the board; only the missing pads need a hint, another run or hand routing. After legalisation wend repairs what it can through free room, and by ripping up and refitting a few low-priority nets; `report.txt` lists these as `repaired NAME` and `rerouted NAME through …`. Then it trims vias: each complete net is routed again alone with vias 4× dearer and kept if it needs fewer (`trimmed N vias …`; `--set via_trim=0` turns this off). Last come group moves, where a net and up to 3 neighbours shift together to save vias (`shook N vias down to M …`; `--set shake=0` turns them off). The line `negotiated N iterations; …` says how far negotiation got. On a dense board the default run takes minutes; `--set iters=40 --set pres_growth=150 --set stall=8` gives the older, faster and weaker run. The `time …` lines at the end of `report.txt` show where the time went. `--tries 4` routes four seeds on four threads and keeps the best: about 1–2 more nets on a congested board, for 4× the memory.
 
 ## 3. When it pauses: read ask.md
 
@@ -96,7 +96,7 @@ The router is a negotiated-congestion grid router (PathFinder). It is good at ma
 - **Two nets fighting over one channel.** Order them with `first A B`, or push one aside with `avoid B * i0,j0 i1,j1 800`.
 - **An escape problem.** Fine-pitch pins under a congested IC each need a short exit and a via. Draw one or two by hand with `lock`, then let the router follow.
 - **A net that matters electrically** (a gate drive, a sense line, a clock) and should take a particular path. Draw it with `lock`. Hand routing beats rules here.
-- **Too many vias.** `vias NET 300`, or `set via_cost 1500`.
+- **Too many vias.** `set shake 8` runs more rounds of the group moves that save vias. For one net, `vias NET 300`.
 - **Not worth it.** If a net belongs to a pour or should be routed by hand in KiCad, use `skip NET`.
 
 ## 4. Write hints and resume

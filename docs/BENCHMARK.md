@@ -185,7 +185,7 @@ wend route board.wb --out out --pause never --tries 4 --hints in1.txt          #
 | Nets complete (KiCad) | **112 / 112** | 105 / 112 | 75 / 112 |
 | Unconnected items | **0** | 8 | 46 |
 | DRC errors | **0** | 0 | 20 |
-| New vias | 231 | 197 | 104 |
+| Vias on signal nets | 231 | 197 | 163, with 37 nets unfinished (an earlier version of this table said 104, which was wrong) |
 | Track length | 2,774 mm | | |
 | Copper per layer | F 916, B 918, In2 924, **In1 15 mm** | | |
 | Route time, wall | 166 s (4 seeds on 4 threads; seed 1 alone 76 s) | 565 s | 1,428 s |
@@ -234,6 +234,37 @@ The complete BLDC route above, seed 1 only, with the new trimming pass (one thre
 | 4× | 207 | 2,814 mm | 112 / 112 | 0 | 0 | 6.1 s | 63 s | 318 MB |
 | 8× (now the default) | **200** | 2,857 mm | 112 / 112 | 0 | 0 | 7.1 s | 65 s | 315 MB |
 
-Freerouting made 104 new vias here but completed only 75 nets.
+Freerouting has 163 vias on signal nets here but completed only 75 nets.
 
 Trim variants, same route (all 112 / 112, no DRC errors): busiest nets first, 202 vias; no history cost in the trim, 202; a 20% wrong-direction surcharge in the trim (`trim_wrong=20`), 199; that with no history and vias 16× dearer, 197 vias but 2,921 mm of track. With every other net standing as a wall, the trim has little more to give. Kept as settings (`trim_hist`, `trim_wrong`), defaults unchanged.
+
+## Fewer vias than Freerouting, and faster, 2026-12-22
+
+A faster search, a dearer via in negotiation (3200) and group moves (`shake`). Each run is from scratch on one thread, with `prefer * In1.Cu 10000` and otherwise default settings, on a machine busy with other jobs. KiCad judged every board.
+
+| BLDC | Nets complete | Unconnected | DRC errors | Vias | Track | Route time | Peak memory |
+|---|---|---|---|---|---|---|---|
+| wend, seed 1 | 112 / 112 | 0 | 0 | 165 | 2,880 mm | 36 s | 378 MB |
+| wend, seed 2 | 112 / 112 | 0 | 0 | **159** | 2,865 mm | 43 s | 363 MB |
+| wend, seed 3 | 112 / 112 | 0 | 0 | 163 | 2,864 mm | 64 s | 384 MB |
+| wend, seed 4 | 111 / 112 | 1 | 0 | 155 | 2,864 mm | 64 s | 380 MB |
+| wend v0.3.0, seed 1 | 112 / 112 | 0 | 0 | 200 | 2,857 mm | 65 s | 315 MB |
+| Freerouting 2.4.1, fair run | 75 / 112 | 46 | 20 | 163 | | 1,428 s | 2.35 GB |
+| The board as shipped | complete | | | 173 | | | |
+
+Vias are counted on the 115 signal nets, kept and new alike. A router that leaves nets out also leaves out their vias, so compare on the nets both finished:
+
+| Signal nets that Freerouting finished | Freerouting | wend, seed 2 | wend v0.3.0 | Shipped board |
+|---|---|---|---|---|
+| Fair run, 80 nets | 116 | **86** | 109 | 92 |
+| `fr_bldc_all`, 92 nets | 131 | **105** | 135 | 115 |
+
+Where the gains came from:
+
+- **Search.** Step prices in a table, neighbours already reached more cheaply skipped first, a radix queue in place of a binary heap, and a lower bound that knows about vias and wrong-direction prices. An iteration of negotiation went from about 1,100 ms to 200–460 ms.
+- **Via price 3200 in negotiation, not 1600.** The via count barely moved, but in a sweep with group moves off, all 6 runs (seeds 1–3, wrong-direction charge 60 and 30) joined all 103 nets. At 1600, 1 seed in 4 did.
+- **Group moves.** 186–192 vias down to 155–165, in 20–39 s. They need patience: capped at 8 rounds of negotiation per move they stuck at 175 vias, against 156 with 16 or more. A wrong-direction charge of 5% in these moves beat 20% and 60%.
+
+Agent Bud, same export as the 127 / 131 run above, seed 1: 126 of 131 nets by wend's checker, 652 vias against 779, 607 s against 802 s, 613 MB. Still not complete.
+
+All of this is with the smoke build. The Rattle build has not been run since v0.2.0.

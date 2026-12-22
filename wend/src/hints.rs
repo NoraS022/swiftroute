@@ -352,9 +352,9 @@ fn one(h: &mut Hints, b: &Board, g: &Grid, line: &Line) -> Result<(), String> {
     } else if is(k, "set") {
         need(line, 3)?;
         let key = string(&w[1]);
-        let known: [&str; 18] = [
+        let known: [&str; 20] = [
             "via_cost", "wrong_dir", "iters", "max_iters", "stall", "stall_limit", "pres", "pres_growth", "hist_step", "seed",
-            "noise_cost", "rip_rounds", "rip_victims", "incremental", "local_iters", "via_trim", "trim_hist", "trim_wrong",
+            "noise_cost", "rip_rounds", "rip_victims", "incremental", "local_iters", "via_trim", "trim_hist", "trim_wrong", "shake", "shake_victims",
         ];
         let mut ok = false;
         let mut q = 0;
