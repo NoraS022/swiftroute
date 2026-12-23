@@ -311,7 +311,9 @@ The same boards, but read from KiCad's DSN export by wend itself and sent back a
 | BLDC v3, `--edge 0.4 --route-planes --plane-only In1.Cu` | 102 of 103 | 154 | about 80 s | 0 of 10,207 pairs |
 | the same, `--tries 4` | 103 of 103 | 162 | 110 s, 4 threads | not run |
 | BLDC v4-lite-a, two layers, `--edge 0.3` | 36 of 36 | 39 | a few seconds | 0 new (4 at sense ties, as in the original) |
+| Agent Bud, six layers, default options, a DSN file of 17 December | 122 of 131 | 504 | 10 min | 0 of 50,921 pairs |
 
 - **Reading:** all 25 DSN files at hand were read. On BLDC, 597 of 599 pads match the bridge's export within 2 nm. The other 2 are pads at odd angles, which the bridge takes as boxes and the DSN reader follows. On Agent Bud all 783 match within 1 um. No wrong net, layer or clearance.
 - **Writing:** every routed track and via arrived in KiCad exactly, and no part moved.
 - **Not run:** KiCad's full DRC on these boards. The check above covers clearances, hole distances, keepouts and the board's edge. After filling the pours, the only open connections were the net wend reported on BLDC, and one ground pad on a cut-off piece of pour on the two-layer board.
+- **Agent Bud's file is older than its board.** Three keepouts were added since, so 17 tracks cross them; none cross the keepouts that the file has. The bridge's 126 of 131 came from the current board with a 0.2 mm edge, so the two counts aren't a fair comparison. Export a fresh DSN before routing.
