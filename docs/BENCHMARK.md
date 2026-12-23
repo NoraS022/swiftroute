@@ -295,8 +295,8 @@ Not done yet: BLDC with the spec, Freerouting on the random boards, and the Ratt
 
 | Board | Router alone | Finished at the desk | Checked by |
 |---|---|---|---|
-| Agent Bud | 126 of 131 nets, 652 vias | **131 of 131, 579 vias** | wend's checker, KiCad's connectivity (0 unconnected). Full DRC not run yet |
-| BLDC, seed 4 | 111 of 112 nets, 155 vias | **112 of 112, 155 vias** | the same |
+| Agent Bud | 126 of 131 nets, 652 vias | **131 of 131, 579 vias** | wend's checker; KiCad: 0 unconnected, 27 DRC errors, all starved thermals (28 before) |
+| BLDC, seed 4 | 111 of 112 nets, 155 vias | **112 of 112, 155 vias** | wend's checker; KiCad: 0 unconnected, 0 DRC errors |
 
 85 of Agent Bud's 652 vias joined nothing that wasn't joined without them. `tidy *` removes them on nets that carry no current by the spec. The router now prunes such copper itself; that has only been tested on boards where there was none.
 

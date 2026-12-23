@@ -53,7 +53,8 @@ See `docs/BENCHMARK.md`. In short, on the rustc test build:
 |---|---|---|---|---|
 | BLDC controller v3 (4 layers, 190 parts), 3 of 4 seeds | 112 of 112 | 159 to 165 | 36 to 64 s | 0 |
 | Agent Bud Rev 0.2 (6 layers, 0.09 mm rules) | 126 of 131 | 652 | 10 min | 28, all starved thermals |
-| Agent Bud, finished by an agent at the desk (`docs/AGENTS.md`) | **131 of 131** | 579 | | not run yet; KiCad finds 0 unconnected |
+| Agent Bud, finished by an agent at the desk (`docs/AGENTS.md`) | **131 of 131** | 579 | | 27, all starved thermals |
+| BLDC, seed 4, finished at the desk | **112 of 112** | 155 | | 0 |
 | 12 random boards with electrical specs | all | | 5 to 38 s | 0 |
 
 On the 80 BLDC nets that Freerouting 2.4.1 also finished, wend used 86 vias and Freerouting 116.
