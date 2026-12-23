@@ -1,5 +1,5 @@
 //! What an agent reads when the router pauses: `ask.md`, with the problem, maps of where it is,
-//! and the hints that would help. Also `wend show`, the same maps for any region.
+//! and the hints that would help. Also `swiftroute show`, the same maps for any region.
 
 use crate::grid::BLOCK;
 use crate::route::{self, Router};
@@ -236,7 +236,7 @@ impl Router {
     /// The file an agent reads when the router stops to ask. `problems` are the nets in question.
     pub fn ask(&self, why: &str, problems: &Vec<usize>, state_path: &str, out_dir: &str) -> String {
         let mut s = String::new();
-        s.push_str("# wend: the router asks for help\n\n");
+        s.push_str("# SwiftRoute: the router asks for help\n\n");
         s.push_str(&format!("**Why it stopped:** {}\n\n", why));
         let (mut routed, mut failed, mut blocked) = (0, 0, 0);
         let mut n = 1;
@@ -295,7 +295,7 @@ impl Router {
                     s.push_str(&format!("around cells {},{} to {},{}\n", i0, j0, i1, j1));
                     k += 1;
                 }
-                s.push_str("\nDraw any of them with `wend show STATE --net NET`.\n\n");
+                s.push_str("\nDraw any of them with `swiftroute show STATE --net NET`.\n\n");
                 break;
             }
             shown += 1;
@@ -349,7 +349,7 @@ impl Router {
         s.push_str("- `prefer NET L PERCENT`, `vias NET PERCENT`: layer and via costs for one net.\n");
         s.push_str("- `first NET ...`: route these first. `skip NET`: leave it (a pour, or for later). `rip NET`, `unlock NET`.\n");
         s.push_str("- `set iters N`, `set stall N`, `set via_cost N`: more patience or other costs. `finish`: stop and keep what routes cleanly.\n\n");
-        s.push_str("`wend show STATE --layer L --box i0,j0 i1,j1 [--net NET]` draws any region. Run `wend help` for more.\n");
+        s.push_str("`swiftroute show STATE --layer L --box i0,j0 i1,j1 [--net NET]` draws any region. Run `swiftroute help` for more.\n");
         s
     }
 }

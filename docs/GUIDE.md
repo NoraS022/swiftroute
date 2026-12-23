@@ -1,16 +1,16 @@
-# Getting the best results from wend
+# Getting the best results from SwiftRoute
 
 From a placed KiCad board to a routed one. New here? Start with [TUTORIAL.md](TUTORIAL.md). The steps are in order of how much they matter.
 
 ```bash
-W=~/wend;  B="python3 $W/bridge/kicad_bridge.py"
+W=~/swiftroute;  B="python3 $W/bridge/kicad_bridge.py"
 mkdir work && cp BOARD.kicad_pcb work/board.kicad_pcb && cp BOARD.kicad_pro work/board.kicad_pro   # always a copy
 cd work
 
 $B export board.kicad_pcb board.wb --elec board.elec.json --trust-zones planes     # 1. what the board needs
-wend route board.wb --out r --pause never --tries 4                                # 2. route
-wend look board.wb r/routes.wr                                                     # 3. what is open?
-wend edit board.wb r/routes.wr edits.txt                                           # 4. finish by hand (AGENTS.md)
+swiftroute route board.wb --out r --pause never --tries 4                                # 2. route
+swiftroute look board.wb r/routes.wr                                                     # 3. what is open?
+swiftroute edit board.wb r/routes.wr edits.txt                                           # 4. finish by hand (AGENTS.md)
 python3 $W/tools/elec.py board.wb board.elec.json --routes r/routes.wr             # 5. is it good electrically?
 $B import board.kicad_pcb r/routes.wr routed.kicad_pcb --map board.wb.json         # 6. back to KiCad
 kicad-cli pcb drc --severity-error routed.kicad_pcb                                # 7. KiCad has the last word
@@ -48,7 +48,7 @@ Say which numbers are guesses. A wrong spec gives a confident wrong layout.
 
 ## 3 and 4. Finish
 
-A few nets left open is normal on a dense board. **Don't rerun everything for them**: `wend edit` closes them in seconds, and leaves the rest alone. Begin with `auto * push=5` and `tidy *`. For what resists, follow AGENTS.md: ask for the ways out, write a dozen rival plans, let `--rivals` pick. On Agent Bud this closed the last 5 of 131 nets and took the vias from 652 to 579.
+A few nets left open is normal on a dense board. **Don't rerun everything for them**: `swiftroute edit` closes them in seconds, and leaves the rest alone. Begin with `auto * push=5` and `tidy *`. For what resists, follow AGENTS.md: ask for the ways out, write a dozen rival plans, let `--rivals` pick. On Agent Bud this closed the last 5 of 131 nets and took the vias from 652 to 579.
 
 **Give the board its electrical spec before `tidy *`.** `tidy` removes copper that isn't needed to join a net. It leaves alone the nets that the spec (`export --elec`) gives a current, but without a spec it can't tell a useful parallel track from a useless one. Agent Bud was tidied without one, and the estimated heating of its two core supplies about doubled.
 
@@ -68,7 +68,7 @@ Then score again. An edit that cures one check can hurt another.
 
 ## 7. Before you make it
 
-- wend's checker decides clearances and connections of what it sees. KiCad's DRC also sees courtyards, silkscreen, thermal spokes and the final pours, so run it on the imported board.
+- SwiftRoute's checker decides clearances and connections of what it sees. KiCad's DRC also sees courtyards, silkscreen, thermal spokes and the final pours, so run it on the imported board.
 - The electrical figures compare layouts. They are not a measurement: confirm anything close to a limit.
 
 ## Several boards or agents at once

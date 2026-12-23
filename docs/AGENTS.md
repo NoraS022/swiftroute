@@ -1,13 +1,13 @@
 # The agent's desk
 
-For a model that finishes or improves a routed board. No KiCad: it works on two small text files, `BOARD.wb` (the board, never changed) and `ROUTES.wr` (the copper). `wend look` shows, `wend edit` changes. Both take milliseconds and 12 MB; an `auto` takes 60 to 350 MB for the seconds it runs.
+For a model that finishes or improves a routed board. No KiCad: it works on two small text files, `BOARD.wb` (the board, never changed) and `ROUTES.wr` (the copper). `swiftroute look` shows, `swiftroute edit` changes. Both take milliseconds and 12 MB; an `auto` takes 60 to 350 MB for the seconds it runs.
 
 ## Look
 
 ```
-wend look BOARD.wb ROUTES.wr                                  what is still open, as text
-wend look BOARD.wb ROUTES.wr --png all.png                    the whole board, all layers in one
-wend look BOARD.wb ROUTES.wr --net SDA --png sda.png          one panel a layer, for that net
+swiftroute look BOARD.wb ROUTES.wr                                  what is still open, as text
+swiftroute look BOARD.wb ROUTES.wr --png all.png                    the whole board, all layers in one
+swiftroute look BOARD.wb ROUTES.wr --net SDA --png sda.png          one panel a layer, for that net
           --box X0,Y0,X1,Y1    only this window (mm)          --list    pads and copper in it, as coordinates
 ```
 
@@ -64,7 +64,7 @@ via GND 12,30 13,30        width VBUS 0.8 box=X0,Y0,X1,Y1        tidy *   (coppe
 3. Write one group: `del` the 3 to 7 nets that share that pocket, then one `auto` line with all of them. They negotiate, which beats any order. Leave out long nets and nets with many pads.
 4. Better: write a dozen such groups that differ in which nets move, and send them with `--rivals`. For the next file, add the nets that the replies name as crossed or clashing. Changing the order of the nets does nothing.
 5. If `auto` can't, draw the hard centimetre with `wire`, and let `auto` do the rest of the same group.
-6. `wend verify` at the end.
+6. `swiftroute verify` at the end.
 
 Don't work one edit at a time. A move often breaks something that the next one mends, and only a group keeps the board whole in between.
 

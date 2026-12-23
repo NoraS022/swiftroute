@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright 2026 nora. This file only; the rest of wend is under LICENSE.
+# Copyright 2026 nora. This file only; the rest of SwiftRoute is under LICENSE.
 """Checks elec.py against hand calculations. Needs no KiCad."""
 import math
 import numpy as np
@@ -85,7 +85,7 @@ s = {"tr": 10e-9, "dv": 10}
 close("spike, high impedance", E.spike({"z": 1e9, "c": 9e-12}, 1e-12, 0, s), 1.0, 0.01)
 close("spike, low impedance", E.spike({"z": 50, "c": 1e-13}, 1e-14, 0, s), 50 * 1e-14 * 10 / 10e-9, 0.01)
 close("shortest tree", E.tree([(0, 0), (3, 0), (3, 4)]), 7, 1e-9)
-# 10. wend's own files: copper kept from before the routing (pads without a pin) is track and via again.
+# 10. swiftroute's own files: copper kept from before the routing (pads without a pin) is track and via again.
 import os, tempfile
 with tempfile.TemporaryDirectory() as d:
     um = lambda *v: " ".join(str(int(x * 1e6)) for x in v)

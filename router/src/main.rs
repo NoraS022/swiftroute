@@ -1,4 +1,4 @@
-//! wend: a small PCB router with no UI. It reads a board exported from KiCad, routes it on a grid,
+//! SwiftRoute: a small PCB router with no UI. It reads a board exported from KiCad, routes it on a grid,
 //! and writes text: a state to resume from, routes for KiCad, metrics, and when it is stuck an
 //! `ask.md` for an agent, who answers with hints and resumes it. Only routing that the checker
 //! (`../../check`) accepts is reported clean.
@@ -25,32 +25,32 @@ use hints::Hints;
 use route::{Params, Router};
 use std::time::Instant;
 
-const HELP: &str = "wend: a small PCB router for agents, with a separate checker.
+const HELP: &str = "SwiftRoute: a small PCB router for agents, with a separate checker.
 
-  wend route BOARD.wb [--out DIR] [--hints FILE] [--pause stuck|always|never] [--set KEY=N]...
+  swiftroute route BOARD.wb [--out DIR] [--hints FILE] [--pause stuck|always|never] [--set KEY=N]...
                    [--tries N]     N seeds at once on N threads; keeps the best
                    A Specctra BOARD.dsn works too, with import's options; DIR then also gets routes.ses
-  wend resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
-  wend candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
-  wend check STATE.ws              the checker's verdict, recomputed
-  wend show STATE.ws [--layer L] [--box i0,j0 i1,j1] [--net NET]
-  wend export STATE.ws             routes for KiCad, to standard output
-  wend metrics STATE.ws            lengths, vias, couplings, to standard output
+  swiftroute resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
+  swiftroute candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
+  swiftroute check STATE.ws              the checker's verdict, recomputed
+  swiftroute show STATE.ws [--layer L] [--box i0,j0 i1,j1] [--net NET]
+  swiftroute export STATE.ws             routes for KiCad, to standard output
+  swiftroute metrics STATE.ws            lengths, vias, couplings, to standard output
 
 Any PCB program that writes Specctra DSN and reads SES (docs/DSN.md):
-  wend import BOARD.dsn [BOARD.wb] [--keep pours|all|none] [--edge MM] [--pitch MM] [--hole-clearance MM]
+  swiftroute import BOARD.dsn [BOARD.wb] [--keep pours|all|none] [--edge MM] [--pitch MM] [--hole-clearance MM]
               [--route-planes [--plane-only LAYER]...] [--trust-zones all|planes] [--thermal pth|none]
               [--guard-pours auto|none]
-  wend ses BOARD.wb ROUTES.wr [OUT.ses]      after changing routes with `wend edit`
+  swiftroute ses BOARD.wb ROUTES.wr [OUT.ses]      after changing routes with `swiftroute edit`
 
 Writes into DIR (default `out`): state.ws, routes.wr, metrics.txt, report.txt, and ask.md
 when it pauses. Exit 0 done; 3 paused (read DIR/ask.md, write hints, resume); 4 done with
 nets left unrouted; 2 the checker refused; 1 error.
 
 For agents, on BOARD.wb and ROUTES.wr alone (docs/AGENTS.md):
-  wend look BOARD.wb ROUTES.wr [--net N] [--box X0,Y0,X1,Y1] [--png F] [--list]
-  wend edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]]
-  wend verify BOARD.wb ROUTES.wr
+  swiftroute look BOARD.wb ROUTES.wr [--net N] [--box X0,Y0,X1,Y1] [--png F] [--list]
+  swiftroute edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]]
+  swiftroute verify BOARD.wb ROUTES.wr
 
 Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost room_cost rip_rounds rip_victims incremental local_iters via_trim trim_hist trim_wrong shake shake_victims.
 ";
@@ -641,7 +641,7 @@ fn conclude(r: &mut Router, out: Outcome, problems: &Vec<usize>, why: &str, o: &
     println!("{}", r.summary_line());
     match out.code {
         DONE => println!("done: every net routed; outputs in {}/", o.out),
-        PAUSED => println!("paused: read {}/ask.md, write hints, then `wend resume {}/state.ws --hints FILE`", o.out, o.out),
+        PAUSED => println!("paused: read {}/ask.md, write hints, then `swiftroute resume {}/state.ws --hints FILE`", o.out, o.out),
         PARTIAL => println!("done with nets unrouted: see {}/report.txt", o.out),
         _ => println!("the checker refused the routing: see {}/report.txt", o.out),
     }
@@ -822,7 +822,7 @@ fn candidates(o: &Options) -> Result<i32, String> {
             chosen.push(pick);
         }
     }
-    let mut md = String::from("# wend candidates\n\n");
+    let mut md = String::from("# SwiftRoute candidates\n\n");
     md.push_str(&format!("From `{}`: {} tries, {} clean, {} on the Pareto front (unrouted, length, vias, crosstalk), {} kept.\n\n", src, tries, all.len(), front.len(), chosen.len()));
     md.push_str("| name | variant | unrouted | length mm | vias | noisy-quiet coupling mm | verdict |\n|---|---|---|---|---|---|---|\n");
     let mut k = 0;
@@ -836,7 +836,7 @@ fn candidates(o: &Options) -> Result<i32, String> {
         md.push_str(&format!("| {} | {} | {} | {} | {} | {} | {} |\n", name, c.label, c.unrouted, text::mm(c.length as i64), c.vias, text::mm(c.crosstalk as i64), c.verdict));
         k += 1;
     }
-    md.push_str("\nEach `cand-N/` holds state.ws, routes.wr, metrics.txt and report.txt. Branch from one with\n`wend resume cand-N/state.ws --hints FILE`, or `wend candidates cand-N/state.ws` to vary it again.\n");
+    md.push_str("\nEach `cand-N/` holds state.ws, routes.wr, metrics.txt and report.txt. Branch from one with\n`swiftroute resume cand-N/state.ws --hints FILE`, or `swiftroute candidates cand-N/state.ws` to vary it again.\n");
     text::write(&path(&o.out, "candidates.md"), &md)?;
     println!("kept {} candidates; see {}/candidates.md", chosen.len(), o.out);
     Ok(if chosen.is_empty() { PARTIAL } else { DONE })
@@ -919,7 +919,7 @@ fn main_inner(args: Vec<String>) -> Result<i32, String> {
         Ok(DONE)
     } else if text::same(&cmd, "ses") {
         if o.words.len() < 3 {
-            return Err(String::from("ses needs a board and its routes: wend ses BOARD.wb ROUTES.wr [OUT.ses]"));
+            return Err(String::from("ses needs a board and its routes: swiftroute ses BOARD.wb ROUTES.wr [OUT.ses]"));
         }
         let to = match o.words.get(3) {
             Some(t) => t.clone(),
@@ -974,7 +974,7 @@ fn main_inner(args: Vec<String>) -> Result<i32, String> {
         print!("{}", r.metrics());
         Ok(DONE)
     } else {
-        Err(format!("unknown command `{}`; try `wend help`", cmd))
+        Err(format!("unknown command `{}`; try `swiftroute help`", cmd))
     }
 }
 
@@ -986,7 +986,7 @@ fn main() {
     let code = match main_inner(args) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("wend: {}", e);
+            eprintln!("swiftroute: {}", e);
             ERROR
         }
     };

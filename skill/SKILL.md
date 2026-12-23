@@ -1,25 +1,25 @@
 ---
-name: wend
-description: Route a KiCad PCB with wend, a small grid router with a separate checker with no UI, and collaborate with it. When it pauses, read its ask.md, draw or steer the hard nets with hints, and resume. Can also produce a few diverse routing candidates and rank them by SPICE estimates. Use when the user wants a KiCad board routed (or partly routed), mentions wend, routing candidates, or wants an agent to help a router through a congested area.
+name: swiftroute
+description: Route a KiCad PCB with SwiftRoute, a small grid router with a separate checker with no UI, and collaborate with it. When it pauses, read its ask.md, draw or steer the hard nets with hints, and resume. Can also produce a few diverse routing candidates and rank them by SPICE estimates. Use when the user wants a KiCad board routed (or partly routed), mentions SwiftRoute (formerly wend), routing candidates, or wants an agent to help a router through a congested area.
 ---
 
-# Routing with wend
+# Routing with SwiftRoute
 
-**Start here:** `docs/GUIDE.md` is the shortest way to a good board, with the commands in order. `docs/AGENTS.md` is the desk: `wend look` (a picture of where a net may run) and `wend edit` (many edits in one file). Use the desk to finish or improve a routed board. The pause and hints loop below is older and slower; use it to steer the router *before* a board is routed.
+**Start here:** `docs/GUIDE.md` is the shortest way to a good board, with the commands in order. `docs/AGENTS.md` is the desk: `swiftroute look` (a picture of where a net may run) and `swiftroute edit` (many edits in one file). Use the desk to finish or improve a routed board. The pause and hints loop below is older and slower; use it to steer the router *before* a board is routed.
 
-KiCad stays the design tool: schematic, placement, net classes, zones and rule areas all live there. `wend` takes over routing only. The loop:
+KiCad stays the design tool: schematic, placement, net classes, zones and rule areas all live there. `swiftroute` takes over routing only. The loop:
 
 ```
-KiCad board ──export──► board.wb ──wend route──► routes ──import──► KiCad board (copy) ──► KiCad DRC
+KiCad board ──export──► board.wb ──swiftroute route──► routes ──import──► KiCad board (copy) ──► KiCad DRC
                                        │  ▲
                               pause: ask.md  hints
                                        ▼  │
                                      you (the agent)
 ```
 
-Paths: `W=~/wend` (the project), `B=$W/bridge/kicad_bridge.py`. `wend` is `$W/target/release/wend`; build it with `cargo build --release` in `$W` if it isn't there (4 seconds).
+Paths: `W=~/swiftroute` (the project), `B=$W/bridge/kicad_bridge.py`. `swiftroute` is `$W/target/release/swiftroute`; build it with `cargo build --release` in `$W` if it isn't there (4 seconds).
 
-**Not a KiCad board?** wend reads Specctra DSN itself: `wend route board.dsn --out r --pause never --edge MM`, then the user imports `r/routes.ses`. After desk edits, `wend ses board.wb routes.wr out.ses`. See `$W/docs/DSN.md`; ask for the board's copper-to-edge rule, which DSN lacks.
+**Not a KiCad board?** SwiftRoute reads Specctra DSN itself: `swiftroute route board.dsn --out r --pause never --edge MM`, then the user imports `r/routes.ses`. After desk edits, `swiftroute ses board.wb routes.wr out.ses`. See `$W/docs/DSN.md`; ask for the board's copper-to-edge rule, which DSN lacks.
 
 **Never write to the user's board.** Copy the `.kicad_pcb` and its `.kicad_pro` into a work directory, which must hold the `.kicad_pro` because net classes live there. Import into a new file. Tell the user where it is and let them decide whether to merge it.
 
@@ -31,7 +31,7 @@ python3 $B export work/board.kicad_pcb work/board.wb
 ```
 
 It prints the net count, the pour nets (not routed), the plane layers (vias only) and the grid. Options worth knowing:
-- `--keep all`: keep existing tracks and route only what is missing. The default `pours` strips the tracks of nets wend will route.
+- `--keep all`: keep existing tracks and route only what is missing. The default `pours` strips the tracks of nets SwiftRoute will route.
 - `--pitch MM`: the default puts most pads on the grid. A finer pitch is slower but reaches tight pads.
 - `--current NET=AMPS`: widens a net's tracks by IPC-2221.
 - `--pair P,N`: diff pairs named `X_P/X_N` or `X+/X-` are found by themselves.
@@ -49,7 +49,7 @@ Poured nets such as GND are not routed as wires. A pad on a layer where its net 
 ## 2. Route
 
 ```bash
-wend route work/board.wb --out work/r1            # pauses when stuck (default --pause stuck)
+swiftroute route work/board.wb --out work/r1            # pauses when stuck (default --pause stuck)
 echo $?
 ```
 
@@ -58,12 +58,12 @@ echo $?
 | 0 | Every net routed, and the checker accepts it | Import |
 | 3 | Paused | Read `work/r1/ask.md`, write hints, resume |
 | 4 | Finished with some nets unrouted. The rest is clean | Import, or resume with hints |
-| 2 | The checker refused the routing (a bug in wend: report it) | Read `report.txt` |
+| 2 | The checker refused the routing (a bug in SwiftRoute: report it) | Read `report.txt` |
 | 1 | Error (bad file, bad option) | Read the message |
 
 Every run writes `state.ws`, `routes.wr`, `metrics.txt` and `report.txt`. **A route is reported clean only if the checker accepts it.** The checker decides clearance between every pair of copper pieces, keepouts and the board edge, drill spacing, and the connectivity of every routed net. That holds whatever the router or your hints did.
 
-If clashes remain when negotiation ends, wend gives up single wires rather than whole nets. A net it cut appears in `report.txt` as `net NAME partial K of M pads joined`. Its kept copper is clean and stays on the board; only the missing pads need a hint, another run or hand routing. After legalisation wend repairs what it can through free room, and by ripping up and refitting a few low-priority nets; `report.txt` lists these as `repaired NAME` and `rerouted NAME through …`. Then it trims vias: each complete net is routed again alone with vias 4× dearer and kept if it needs fewer (`trimmed N vias …`; `--set via_trim=0` turns this off). Last come group moves, where a net and up to 3 neighbours shift together to save vias (`shook N vias down to M …`; `--set shake=0` turns them off). The line `negotiated N iterations; …` says how far negotiation got. On a dense board the default run takes minutes; `--set iters=40 --set pres_growth=150 --set stall=8` gives the older, faster and weaker run. The `time …` lines at the end of `report.txt` show where the time went. `--tries 4` routes four seeds on four threads and keeps the best: about 1–2 more nets on a congested board, for 4× the memory.
+If clashes remain when negotiation ends, SwiftRoute gives up single wires rather than whole nets. A net it cut appears in `report.txt` as `net NAME partial K of M pads joined`. Its kept copper is clean and stays on the board; only the missing pads need a hint, another run or hand routing. After legalisation SwiftRoute repairs what it can through free room, and by ripping up and refitting a few low-priority nets; `report.txt` lists these as `repaired NAME` and `rerouted NAME through …`. Then it trims vias: each complete net is routed again alone with vias 4× dearer and kept if it needs fewer (`trimmed N vias …`; `--set via_trim=0` turns this off). Last come group moves, where a net and up to 3 neighbours shift together to save vias (`shook N vias down to M …`; `--set shake=0` turns them off). The line `negotiated N iterations; …` says how far negotiation got. On a dense board the default run takes minutes; `--set iters=40 --set pres_growth=150 --set stall=8` gives the older, faster and weaker run. The `time …` lines at the end of `report.txt` show where the time went. `--tries 4` routes four seeds on four threads and keeps the best: about 1–2 more nets on a congested board, for 4× the memory.
 
 ## 3. When it pauses: read ask.md
 
@@ -90,7 +90,7 @@ Map symbols:
 Large maps are downsampled; the note under each map gives the scale. Zoom in with:
 
 ```bash
-wend show work/r1/state.ws --layer B.Cu --box 400,90 660,200 --net NET
+swiftroute show work/r1/state.ws --layer B.Cu --box 400,90 660,200 --net NET
 ```
 
 ### How to think about it
@@ -123,7 +123,7 @@ finish                                           # stop negotiating and keep wha
 ```
 
 ```bash
-wend resume work/r1/state.ws --hints work/h1.txt --out work/r2
+swiftroute resume work/r1/state.ws --hints work/h1.txt --out work/r2
 ```
 
 - Write a new hint file for each round, and use a new `--out` each time so earlier rounds stay to compare against.
@@ -140,14 +140,14 @@ cp work/board.kicad_pro work/routed.kicad_pro
 python3 $B drc work/routed.kicad_pcb
 ```
 
-The import removes the tracks the export stripped, adds the routes and refills zones. KiCad's DRC is the second opinion. Any clearance or hole error is a disagreement with the checker, and therefore a bug in wend or the bridge, so report it. Expect warnings about libraries and the unconnected items of nets left unrouted.
+The import removes the tracks the export stripped, adds the routes and refills zones. KiCad's DRC is the second opinion. Any clearance or hole error is a disagreement with the checker, and therefore a bug in SwiftRoute or the bridge, so report it. Expect warnings about libraries and the unconnected items of nets left unrouted.
 
 ## 6. Candidates (optional)
 
 Use these when the user wants alternatives to compare, such as signal integrity or via count:
 
 ```bash
-wend candidates work/board.wb --out work/cands --keep 3 --tries 6
+swiftroute candidates work/board.wb --out work/cands --keep 3 --tries 6
 python3 $B spice-eval work/cands/cand-* --board work/board.kicad_pcb --map work/board.wb.json
 ```
 
@@ -157,7 +157,7 @@ python3 $B spice-eval work/cands/cand-* --board work/board.kicad_pcb --map work/
 - `work/cands/candidates.md` compares them.
 - `spice-eval` estimates each net's R, L and C from length, width and stackup (Hammerstad–Jensen microstrip and stripline) and the coupling between neighbours. It then runs ngspice for delay and crosstalk on the longest and most coupled nets.
 
-These are estimates for **ranking**, not a field solver. Say so when you report them. Any candidate can be resumed with hints like a paused run: `wend resume work/cands/cand-2/state.ws …`.
+These are estimates for **ranking**, not a field solver. Say so when you report them. Any candidate can be resumed with hints like a paused run: `swiftroute resume work/cands/cand-2/state.ws …`.
 
 ## Reporting to the user
 

@@ -1,20 +1,20 @@
-# wend file formats
+# SwiftRoute file formats
 
-Every file is line-based text. Words are separated by spaces, and `#` starts a comment. The first line names the format and its version. Lengths are integer nanometres unless a line says mm.
+Every file is line-based text. Words are separated by spaces, and `#` starts a comment. The first line names the format and its version; it says `wend-…`, the project's name until 2026-12-23, so that older files and programs keep working. Lengths are integer nanometres unless a line says mm.
 
 | File | Written by | Read by |
 |---|---|---|
-| `BOARD.wb` and `BOARD.wb.json` | `kicad_bridge.py export` | `wend route`, `kicad_bridge.py import/spice` |
-| `BOARD.dsn` | your PCB program | `wend import`, `wend route` |
-| `BOARD.wb.map` | `wend import` | `wend ses`, `route`, `resume`: names, units, vias, placement and kept copper for the way back |
-| `OUT/routes.ses` | `wend`, if the board came from a `.dsn` | your PCB program |
-| `OUT/state.ws` | `wend` | `wend resume`, `show`, `check`, `export`, `metrics` |
-| `OUT/routes.wr` | `wend` | `kicad_bridge.py import` |
-| `OUT/metrics.txt` | `wend` | people, `kicad_bridge.py spice`, `spice-eval` |
-| `OUT/report.txt` | `wend` | people and agents |
-| `OUT/ask.md` | `wend`, when it pauses | the agent |
-| `HINTS` | the agent | `wend route/resume --hints` |
-| `OUT/candidates.md`, `OUT/cand-N/` | `wend candidates` | people, `spice-eval` |
+| `BOARD.wb` and `BOARD.wb.json` | `kicad_bridge.py export` | `swiftroute route`, `kicad_bridge.py import/spice` |
+| `BOARD.dsn` | your PCB program | `swiftroute import`, `swiftroute route` |
+| `BOARD.wb.map` | `swiftroute import` | `swiftroute ses`, `route`, `resume`: names, units, vias, placement and kept copper for the way back |
+| `OUT/routes.ses` | `swiftroute`, if the board came from a `.dsn` | your PCB program |
+| `OUT/state.ws` | `swiftroute` | `swiftroute resume`, `show`, `check`, `export`, `metrics` |
+| `OUT/routes.wr` | `swiftroute` | `kicad_bridge.py import` |
+| `OUT/metrics.txt` | `swiftroute` | people, `kicad_bridge.py spice`, `spice-eval` |
+| `OUT/report.txt` | `swiftroute` | people and agents |
+| `OUT/ask.md` | `swiftroute`, when it pauses | the agent |
+| `HINTS` | the agent | `swiftroute route/resume --hints` |
+| `OUT/candidates.md`, `OUT/cand-N/` | `swiftroute candidates` | people, `spice-eval` |
 
 ## Board: `.wb`
 
@@ -79,7 +79,7 @@ net NAME STATUS [why…]        open, routed, failed, blocked, skipped, single
 wire NAME i,j,l ...           a routed wire, one grid cell per step
 locked NAME i,j,l ...         a wire an agent drew; never ripped up
 hist c:v ...                  negotiation history cost per cell (sparse)
-verdict ...                   the last verdict, for reading; `wend` recomputes it and never trusts it
+verdict ...                   the last verdict, for reading; `swiftroute` recomputes it and never trusts it
 ```
 
 A cell is `i,j,l`: column, row and layer index. Its centre is at `grid + (i·pitch, j·pitch)` in local coordinates. In two consecutive cells of a wire, either the i,j step by at most 1 on the same layer, or i,j stay put and the layer changes, which is a through via.
@@ -135,4 +135,4 @@ set KEY VALUE                 seed, via_cost, wrong_dir, pres, pres_growth, hist
 finish                        stop negotiating; legalise and keep what routes cleanly
 ```
 
-`wend` refuses a line it can't use and keeps going. The next `ask.md` lists every refused line with its reason. `lock`, `rip`, `unlock` and `finish` act once. The other hints are stored in the state and keep applying.
+`swiftroute` refuses a line it can't use and keeps going. The next `ask.md` lists every refused line with its reason. `lock`, `rip`, `unlock` and `finish` act once. The other hints are stored in the state and keep applying.

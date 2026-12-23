@@ -1,4 +1,4 @@
-# wend: design
+# SwiftRoute: design
 
 ## The shape of it
 
@@ -7,9 +7,9 @@ A small trusted core judges the result, and a larger untrusted program does the 
 | Part | Trusted? | What it does |
 |---|---|---|
 | `check/` | **Yes**, so it is small and exact | Clearance, placement and connectivity of a set of copper pieces |
-| `wend/` | No, except where noted below | Routing, hints, candidates, files |
+| `router/` | No, except where noted below | Routing, hints, candidates, files |
 | `bridge/` | Yes | KiCad geometry to rounded rectangles, and back |
-| `wend/src/dsn.rs` | Yes | Specctra DSN geometry to rounded rectangles, and back |
+| `router/src/dsn.rs` | Yes | Specctra DSN geometry to rounded rectangles, and back |
 | KiCad DRC | Independent second opinion | Run after import |
 
 ## What the checker guarantees
@@ -32,7 +32,7 @@ Every piece of copper is a rounded rectangle on a set of layers, in integer nano
 - `check/tests/spec.rs` states the definitions a second time, in the plainest way, and compares the two on millions of random and borderline inputs. Of 22 mistakes put into the checker on purpose, it caught all 22.
 - `unsafe` code is forbidden in the whole project, and overflow stops the program rather than giving a wrong number.
 
-`wend`'s verdict calls these on the router's output:
+`swiftroute`'s verdict calls these on the router's output:
 - all fixed copper and all routed pieces go to `clean`;
 - for each net, its pads and its routed pieces go to `reach`, rooted at the first pad;
 - the net counts as connected only if every pad is marked.
@@ -97,11 +97,11 @@ Not done yet:
 
 ## Collaboration: why pause and exit
 
-wend has no UI, so it pauses by *exiting* with status 3. It leaves:
+SwiftRoute has no UI, so it pauses by *exiting* with status 3. It leaves:
 - `state.ws`: all it needs to resume, including the negotiation history;
 - `ask.md`: why it stopped, the worst nets with maps of their surroundings, the nets they clash with, and the hint grammar.
 
-The agent, an LLM or a person, answers with a hint file, and `wend resume` carries on.
+The agent, an LLM or a person, answers with a hint file, and `swiftroute resume` carries on.
 
 - **Why exit instead of a protocol:** the agent can take minutes and run other tools in between, and every step leaves files to inspect.
 - **Why hints and not edits:** hints *steer*, and the checker still judges.
@@ -116,7 +116,7 @@ The agent, an LLM or a person, answers with a hint file, and `wend resume` carri
 
 ## Candidates
 
-`wend candidates` routes variants: seeds, via costs, and swapped preferred directions. Each gets a score vector: unrouted nets, length, vias, coupled length between nets, and pair skew. It keeps:
+`swiftroute candidates` routes variants: seeds, via costs, and swapped preferred directions. Each gets a score vector: unrouted nets, length, vias, coupled length between nets, and pair skew. It keeps:
 
 1. the Pareto front: variants no other variant beats on every score;
 2. of those, a greedy max-min diverse subset by the Jaccard distance between the cells they use. Variants closer than 5% count as one.

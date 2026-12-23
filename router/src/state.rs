@@ -147,7 +147,7 @@ pub fn load(path: &str, extra: Option<&Vec<u8>>, overrides: &Vec<(String, u64)>)
     let bytes = read(path)?;
     let all = lines(&bytes);
     if all.is_empty() || !is(&all[0].words[0], "wend-state") {
-        return Err(format!("`{}` is not a wend state", path));
+        return Err(format!("`{}` is not a SwiftRoute state", path));
     }
     let mut board_path = String::new();
     let mut p = Params::default();
@@ -279,7 +279,7 @@ pub fn apply_wire_hints(r: &mut Router) {
         let bad = r.wire_faults(n, &cells);
         if bad > 0 {
             r.hints.refused.push(format!(
-                "lock {}: {} cell(s) clash with fixed copper or keepouts of other nets; see `wend show`",
+                "lock {}: {} cell(s) clash with fixed copper or keepouts of other nets; see `swiftroute show`",
                 r.b.nets[net].name, bad
             ));
             continue;

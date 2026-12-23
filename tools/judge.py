@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright 2026 nora. This file only; the rest of wend is under LICENSE.
+# Copyright 2026 nora. This file only; the rest of SwiftRoute is under LICENSE.
 """Judge a routed board the same way whichever router made it: python3 tools/judge.py BOARD.kicad_pcb OUT.json
 
 Works on a copy beside OUT.json (the board's .kicad_pro is copied too, since it holds the rules). Refills

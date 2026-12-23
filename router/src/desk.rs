@@ -1,9 +1,9 @@
 //! The agent's desk: look at a routed board and change it, without KiCad and without the
 //! router's maps (docs/AGENTS.md). It works on two small files, BOARD.wb and ROUTES.wr.
 //!
-//!   wend look BOARD.wb ROUTES.wr [--net N] [--box X0,Y0 X1,Y1] [--png F] [--px N] [--list]
-//!   wend edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]] [--net N --box ... --png F: a picture after]
-//!   wend verify BOARD.wb ROUTES.wr
+//!   swiftroute look BOARD.wb ROUTES.wr [--net N] [--box X0,Y0 X1,Y1] [--png F] [--px N] [--list]
+//!   swiftroute edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]] [--net N --box ... --png F: a picture after]
+//!   swiftroute verify BOARD.wb ROUTES.wr
 //!
 //! Every new piece of copper is tested with the checker's `fine` and `placed` against all the rest,
 //! so a clean board stays clean. `auto` searches a cropped board that holds one net.
@@ -14,7 +14,7 @@ use crate::hints::Hints;
 use crate::plot::Canvas;
 use crate::route::{Params, Router, ROUTED};
 use crate::text::{self, is, mm, string};
-use wend_check::{Item, COPPER, DRILL, VIA};
+use swiftroute_check::{Item, COPPER, DRILL, VIA};
 
 /// A straight track, or a via if `drill` is not 0 (then x2, y2 equal x1, y1 and w is its pad).
 #[derive(Clone, Copy)]
@@ -247,7 +247,7 @@ impl Desk {
                     let hit = match (what[a], what[c]) {
                         ((false, p), (false, q)) => linked(&self.copper[p], &self.copper[q], slack),
                         ((true, f), (false, p)) | ((false, p), (true, f)) => lands(&self.copper[p], &b.fixed[f]),
-                        _ => its[a].iter().any(|i| its[c].iter().any(|j| wend_check::touch(i, j))),
+                        _ => its[a].iter().any(|i| its[c].iter().any(|j| swiftroute_check::touch(i, j))),
                     };
                     if hit {
                         let (p, q) = (find(&mut lead, a), find(&mut lead, c));
@@ -336,7 +336,7 @@ impl Desk {
         let mut against = |f: &Item, what: &dyn Fn() -> String| {
             let mut worst: Option<(f64, f64, &Item)> = None;
             for e in &mine {
-                if !wend_check::fine(e, f) {
+                if !swiftroute_check::fine(e, f) {
                     let g = gap(e, f);
                     let need = e.clr.max(f.clr) as f64;
                     if worst.map_or(true, |w| need - g > w.1) {
@@ -379,7 +379,7 @@ impl Desk {
             }
         }
         for e in &mine {
-            if e.layers & COPPER != 0 && !wend_check::placed(&b.area, e) {
+            if e.layers & COPPER != 0 && !swiftroute_check::placed(&b.area, e) {
                 out.push((-1_000_000_000, String::from("too near the board edge")));
                 break;
             }
@@ -454,13 +454,13 @@ impl Desk {
                 let track = Copper { net, layer: on[0], x1: x, y1: y, x2: px, y2: py, w: class.width[on[0]], drill: 0 };
                 let mut mine = items(b, &via);
                 mine.extend(items(b, &track));
-                if mine.iter().any(|e| e.layers & COPPER != 0 && !wend_check::placed(&b.area, e)) {
+                if mine.iter().any(|e| e.layers & COPPER != 0 && !swiftroute_check::placed(&b.area, e)) {
                     continue;
                 }
                 let mut who: Vec<u32> = Vec::new();
                 let mut wall = false;
                 for (n, still, g) in &near {
-                    if mine.iter().any(|e| !wend_check::fine(e, g)) {
+                    if mine.iter().any(|e| !swiftroute_check::fine(e, g)) {
                         if *still || *n == net {
                             wall = true;
                             break;
@@ -798,7 +798,7 @@ impl Desk {
                 for d in &self.copper {
                     if d.net != net && overlap(bounds(c), bounds(d), 1_000_000) && !who.iter().any(|w| w.0 == d.net) {
                         for f in items(b, d) {
-                            if mine.iter().any(|e| !wend_check::fine(e, &f)) {
+                            if mine.iter().any(|e| !swiftroute_check::fine(e, &f)) {
                                 let on = if d.drill != 0 { String::from("via") } else { String::from(short(&b.layers[d.layer].name)) };
                                 who.push((d.net, format!("{} ({} at {})", b.nets[d.net as usize].name, on, point(b, f.x, f.y))));
                                 break;
@@ -1496,7 +1496,7 @@ fn verify(b: &Board, d: &Desk) -> i32 {
     for c in &d.copper {
         all.extend(items(b, c));
     }
-    let clean = wend_check::clean(&b.area, &b.fixed, &all);
+    let clean = swiftroute_check::clean(&b.area, &b.fixed, &all);
     println!("clearance {}, {} pieces", if clean { "clean" } else { "NOT CLEAN" }, d.copper.len());
     if !clean {
         let mut n = 0;
@@ -1946,7 +1946,7 @@ fn look(b: &Board, d: &Desk, o: &Look) -> Result<i32, String> {
     Ok(0)
 }
 
-/// `wend look|edit|verify`. None if the command is another one.
+/// `swiftroute look|edit|verify`. None if the command is another one.
 pub fn main(args: &Vec<String>) -> Option<Result<i32, String>> {
     let cmd = args.get(1)?;
     if cmd != "look" && cmd != "edit" && cmd != "verify" {
@@ -1957,7 +1957,7 @@ pub fn main(args: &Vec<String>) -> Option<Result<i32, String>> {
 
 fn run(cmd: &str, args: &Vec<String>) -> Result<i32, String> {
     if args.len() < 4 {
-        return Err(format!("wend {} BOARD.wb ROUTES.wr ...", cmd));
+        return Err(format!("swiftroute {} BOARD.wb ROUTES.wr ...", cmd));
     }
     let b = board::load(&args[2])?;
     let mut words = Vec::new();

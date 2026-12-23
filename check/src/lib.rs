@@ -1,4 +1,4 @@
-//! The checker, the one part of wend that has to be right: it decides whether routed copper keeps
+//! The checker, the one part of SwiftRoute that has to be right: it decides whether routed copper keeps
 //! its clearances, and whether a certificate of links connects what the router says it connects. The
 //! router is a heuristic and is trusted for nothing; only what passes these functions is reported as
 //! clean.

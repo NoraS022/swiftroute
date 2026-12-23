@@ -1,8 +1,8 @@
 # Commands
 
-`wend` needs no KiCad, and reads Specctra DSN by itself. The bridge needs KiCad. Files are described in [FORMATS.md](FORMATS.md).
+`swiftroute` needs no KiCad, and reads Specctra DSN by itself. The bridge needs KiCad. Files are described in [FORMATS.md](FORMATS.md).
 
-## Exit status of `wend`
+## Exit status of `swiftroute`
 
 | | `route`, `resume` | `edit` | `verify` |
 |---|---|---|---|
@@ -17,9 +17,9 @@
 ## Routing
 
 ```
-wend route BOARD.wb|BOARD.dsn [--out DIR] [--hints FILE] [--pause stuck|always|never] [--tries N] [--set KEY=N]...
-wend resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
-wend candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
+swiftroute route BOARD.wb|BOARD.dsn [--out DIR] [--hints FILE] [--pause stuck|always|never] [--tries N] [--set KEY=N]...
+swiftroute resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
+swiftroute candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
 ```
 
 | Option | Meaning | Default |
@@ -54,9 +54,9 @@ They are tuned together. Change one only against a measurement.
 ## Specctra DSN and SES
 
 ```
-wend import BOARD.dsn [BOARD.wb] [--keep pours|all|none] [--edge MM] [--pitch MM] [--hole-clearance MM]
+swiftroute import BOARD.dsn [BOARD.wb] [--keep pours|all|none] [--edge MM] [--pitch MM] [--hole-clearance MM]
             [--route-planes [--plane-only LAYER]...] [--trust-zones all|planes] [--thermal pth|none] [--guard-pours auto|none]
-wend ses BOARD.wb ROUTES.wr [OUT.ses]
+swiftroute ses BOARD.wb ROUTES.wr [OUT.ses]
 ```
 
 `route` takes the same options when it is given a `.dsn`, and then also writes `routes.ses`. So do `resume` and `candidates` for a board that came from one. Explained in [DSN.md](DSN.md).
@@ -64,9 +64,9 @@ wend ses BOARD.wb ROUTES.wr [OUT.ses]
 ## Looking and editing
 
 ```
-wend look BOARD.wb ROUTES.wr [--net N] [--box X0,Y0,X1,Y1] [--png FILE] [--px N] [--list]
-wend edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]] [any option of look]
-wend verify BOARD.wb ROUTES.wr
+swiftroute look BOARD.wb ROUTES.wr [--net N] [--box X0,Y0,X1,Y1] [--png FILE] [--px N] [--list]
+swiftroute edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]] [any option of look]
+swiftroute verify BOARD.wb ROUTES.wr
 ```
 
 `edit` changes `ROUTES.wr` in place, so copy it first if you may want it back. `-` reads the edits from standard input. `--px` is the picture's longer side, 300 to 4000 (1400). The edit language is in [AGENTS.md](AGENTS.md#edit).
@@ -74,10 +74,10 @@ wend verify BOARD.wb ROUTES.wr
 ## Working on a saved state
 
 ```
-wend check STATE.ws                 the checker's verdict, worked out again
-wend show STATE.ws [--layer L] [--box i0,j0 i1,j1] [--net NET]      a text map; the box is in grid cells
-wend export STATE.ws                routes for KiCad, to standard output
-wend metrics STATE.ws               lengths, vias and neighbours, to standard output
+swiftroute check STATE.ws                 the checker's verdict, worked out again
+swiftroute show STATE.ws [--layer L] [--box i0,j0 i1,j1] [--net NET]      a text map; the box is in grid cells
+swiftroute export STATE.ws                routes for KiCad, to standard output
+swiftroute metrics STATE.ws               lengths, vias and neighbours, to standard output
 ```
 
 ## The bridge: `bridge/kicad_bridge.py`
@@ -95,7 +95,7 @@ spice-eval CAND_DIR... --board BOARD.kicad_pcb --map OUT.wb.json [--top N]
 | Option | Meaning | Default |
 |---|---|---|
 | `--elec SPEC.json` | currents, switching and noise limits ([ELECTRICAL.md](ELECTRICAL.md)) | none |
-| `--keep pours\|all\|none` | which existing tracks stay | `pours`: only those of nets wend won't route |
+| `--keep pours\|all\|none` | which existing tracks stay | `pours`: only those of nets SwiftRoute won't route |
 | `--pitch MM` | grid pitch. Finer reaches tighter pads and costs time and memory | half of the smallest width + clearance |
 | `--route-planes` | allow tracks on inner layers that are one single pour | off |
 | `--plane-only LAYER` | with `--route-planes`: keep this layer whole | |

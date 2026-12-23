@@ -13,7 +13,7 @@
 //!   checker will see) is tested once: `allow` and `step`.
 
 use crate::board::Board;
-use wend_check::{Item, DRILL, VIA};
+use swiftroute_check::{Item, DRILL, VIA};
 
 /// A cell that no net may use.
 pub const BLOCK: u32 = u32::MAX;

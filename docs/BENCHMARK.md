@@ -3,7 +3,7 @@
 `tools/bench.py` takes each board through export, route (several times), import and KiCad's DRC, on a scratch copy:
 
 ```bash
-python3 tools/bench.py --wend BIN --work DIR --runs 2 \
+python3 tools/bench.py --swiftroute BIN --work DIR --runs 2 \
     --board NAME=BOARD.kicad_pcb[:EXPORT_OPTS[:ROUTE_OPTS]] --board tiny=examples/tiny.wb
 ```
 
@@ -30,7 +30,7 @@ For comparison, Agent Bud's own notes (`docs/BOARD.md` in that project) give Fre
 - 34 connections on 26 nets left open;
 - 7 DRC errors.
 
-wend's run with In2 open:
+SwiftRoute's run with In2 open:
 - 4 min on one thread;
 - 12 nets left open, 11 signal nets plus part of GND, with GND split into islands by signal tracks on In2;
 - 0 DRC errors.
@@ -43,39 +43,39 @@ Same machine (i5-13600KF, 14 cores / 20 threads), same placements, judged the sa
 
 | Run | Nets complete | Unconnected items | DRC errors | Track | Vias on routed nets | Wall | CPU | Avg cores | Peak threads | Peak / mean memory |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Agent Bud, wend | **115/131** | 132 | **0** | **3,082 mm** | 648 (+187 GND fan-out) | **289 s** | **288 s** | 1.00 | 1 | **341 / 322 MB** |
+| Agent Bud, SwiftRoute | **115/131** | 132 | **0** | **3,082 mm** | 648 (+187 GND fan-out) | **289 s** | **288 s** | 1.00 | 1 | **341 / 322 MB** |
 | Agent Bud, Freerouting, 19 threads | 108/131 | **30** | 3 (clearance) | 4,139 mm | 560 incl. 74 pre-placed micro | 6,896 s | 7,538 s | 1.09 | 57 | 2,561 / 1,712 MB |
-| BLDC, wend | 88/112 | 93 | **0** | 1,788 mm | 173 new (corrected, as below) | **60 s** | **60 s** | 0.99 | 1 | **299 / 288 MB** |
+| BLDC, SwiftRoute | 88/112 | 93 | **0** | 1,788 mm | 173 new (corrected, as below) | **60 s** | **60 s** | 0.99 | 1 | **299 / 288 MB** |
 | BLDC, Freerouting, 19 threads ⚠ | 83/112 | 109 | 75 | 2,821 mm | 163 | 1,278 s | 1,383 s | 1.08 | 57 | 2,402 / 2,069 MB |
 | BLDC, Freerouting, `-mt 1` ⚠ | 89/112 | 104 | 91 | 3,323 mm | 206 | 1,347 s | 1,580 s | 1.17 | 58 | 1,496 / 1,388 MB |
 
-| Agent Bud, wend, per-wire legalisation | **116/131** | 57 (42 of them GND) | **0** | 3,492 mm | 855 through + 74 pre-placed micro (all vias) | **230 s** | **229 s** | 1.00 | 1 | **404 / 379 MB** |
-| BLDC, wend, per-wire legalisation | **92/112** | **22** | **0** | 2,467 mm | 260 new (corrected: none of the 72 old vias were kept) | **55 s** | **55 s** | 0.99 | 1 | **318 / 308 MB** |
+| Agent Bud, SwiftRoute, per-wire legalisation | **116/131** | 57 (42 of them GND) | **0** | 3,492 mm | 855 through + 74 pre-placed micro (all vias) | **230 s** | **229 s** | 1.00 | 1 | **404 / 379 MB** |
+| BLDC, SwiftRoute, per-wire legalisation | **92/112** | **22** | **0** | 2,467 mm | 260 new (corrected: none of the 72 old vias were kept) | **55 s** | **55 s** | 0.99 | 1 | **318 / 308 MB** |
 | BLDC, Freerouting, fair task, 19 threads | 75/112 | 46 | 20 (18 clearance, 2 starved_thermal) | 2,671 mm | 163 | 1,428 s | 1,561 s | 1.09 | 58 | 2,352 / 2,254 MB |
 
 **Per-wire legalisation, same day.** These two rows come from the change described in DESIGN.md (Legalisation). Since then, a clashing wire is given up rather than its whole net:
-- **Agent Bud:** unconnected items fell from 132 to 57. 42 of the 57 are GND islands: GND relies on the In2 zone, which signal tracks on In2 split, and no extra pours were added. Outside GND, wend leaves 15 open items and Freerouting 26.
+- **Agent Bud:** unconnected items fell from 132 to 57. 42 of the 57 are GND islands: GND relies on the In2 zone, which signal tracks on In2 split, and no extra pours were added. Outside GND, SwiftRoute leaves 15 open items and Freerouting 26.
 - **BLDC:** unconnected items fell from 93 to 22.
 - **Cost:** both boards gain track and vias, because copper that used to be thrown away is kept.
 
 **Agent Bud.** Both routers could put tracks on In2.
-- **Where wend wins:** it is 24× faster, uses 7.5× less memory and 26% less track, and has no DRC errors.
+- **Where SwiftRoute wins:** it is 24× faster, uses 7.5× less memory and 26% less track, and has no DRC errors.
 - **Where Freerouting wins:** it leaves far fewer connections open, 30 against 132.
-- **Why wend's open count was high:** this run predates per-wire legalisation (below). wend then dropped any net it couldn't finish cleanly. Its 15 dropped nets include the big power nets 3V3_AON (40 items), VDD_0V9 (23) and VSYS (12). Freerouting leaves a few gaps spread over many nets.
-- **Via trade:** wend uses more signal vias than Freerouting in exchange for less track: 585 new against 332 for the per-wire run, counted by position and net (both keep the board's 148 old ones). All of them are 0.15 mm through vias, which the design already needs; wend adds no microvias.
+- **Why SwiftRoute's open count was high:** this run predates per-wire legalisation (below). SwiftRoute then dropped any net it couldn't finish cleanly. Its 15 dropped nets include the big power nets 3V3_AON (40 items), VDD_0V9 (23) and VSYS (12). Freerouting leaves a few gaps spread over many nets.
+- **Via trade:** SwiftRoute uses more signal vias than Freerouting in exchange for less track: 585 new against 332 for the per-wire run, counted by position and net (both keep the board's 148 old ones). All of them are 0.15 mm through vias, which the design already needs; SwiftRoute adds no microvias.
 - **Freerouting's progress:** it reached 31 unrouted after about 70 minutes, then stalled. Its violation count stayed at 181 until it finished.
 
 **BLDC: the ⚠ rows are not a fair comparison.** Freerouting was given a task with the poured nets removed. Importing its session then deleted those nets' 297 vias and 174 tracks, which inflates its unconnected count. Restoring that copper gives 38 unconnected but 164 shorts, because Freerouting never knew the copper was there. A fair rerun must pass that copper to Freerouting as fixed obstacles.
 
 **Fair BLDC run.** `fr_bldc_fair` passes the poured nets' 174 track segments and 297 vias to Freerouting as keepouts, each grown by 300 µm (the POWER class) or 250 µm (GND, to cover the HV signal class). After the import, that copper is copied back before judging.
-- **Result:** 75/112 nets complete, 46 unconnected and 20 DRC errors, against wend's 92/112, 22 and 0.
-- **Time and memory:** Freerouting took 24 min and 2.35 GB, wend 55 s and 318 MB.
+- **Result:** 75/112 nets complete, 46 unconnected and 20 DRC errors, against SwiftRoute's 92/112, 22 and 0.
+- **Time and memory:** Freerouting took 24 min and 2.35 GB, SwiftRoute 55 s and 318 MB.
 - **Biases:**
   - Against Freerouting: the grown keepouts are conservative and leave it a little less room.
-  - ~~For Freerouting: it starts without the 72 pre-placed signal vias that wend has to keep.~~ Wrong: the BLDC export strips them too, and no wend run kept any of them. Both routers start from the same board.
-- **Vias (corrected):** wend adds 260 vias on the routed nets, Freerouting 163, so 60% more, not the 188 first written here. Matching vias by position and net (`vias3.py`) found the error.
+  - ~~For Freerouting: it starts without the 72 pre-placed signal vias that SwiftRoute has to keep.~~ Wrong: the BLDC export strips them too, and no SwiftRoute run kept any of them. Both routers start from the same board.
+- **Vias (corrected):** SwiftRoute adds 260 vias on the routed nets, Freerouting 163, so 60% more, not the 188 first written here. Matching vias by position and net (`vias3.py`) found the error.
 
-**Threads.** Freerouting averaged 1.1 cores whether given 19 threads or 1. Its extra threads add memory, not speed, so a single-threaded wend is not losing on cores.
+**Threads.** Freerouting averaged 1.1 cores whether given 19 threads or 1. Its extra threads add memory, not speed, so a single-threaded SwiftRoute is not losing on cores.
 
 **Load.** Other work kept the 1-minute load between 3 and 90 during the Freerouting runs, so its wall times are pessimistic. CPU time is the fairer figure.
 
@@ -107,21 +107,21 @@ What changed (DESIGN.md has the details):
 
 | Run | Nets complete | Unconnected items | DRC errors | Track | New vias on routed nets | Wall | Avg cores | Peak / mean memory |
 |---|---|---|---|---|---|---|---|---|
-| BLDC, wend v0.2.0 | **105/112** | **8** | **0** | 3,081 mm | 271 | **565 s** | 1.00 | **302 / 293 MB** |
+| BLDC, SwiftRoute v0.2.0 | **105/112** | **8** | **0** | 3,081 mm | 271 | **565 s** | 1.00 | **302 / 293 MB** |
 | BLDC, Freerouting, fair task | 75/112 | 46 | 20 | **2,671 mm** | **163** | 1,428 s | 1.09 | 2,352 / 2,254 MB |
-| Agent Bud, wend v0.2.0, In2 open | **128/131** | 50 (48 GND islands, 2 signal) | **0** | **3,938 mm** | 544 | **505 s** | 1.00 | **391 / 368 MB** |
-| Agent Bud, wend v0.2.0, planes kept free | 113/131 | **21** (all signal) | **0** | 3,556 mm | 522 | 1,892 s | 1.00 | 406 / 350 MB |
+| Agent Bud, SwiftRoute v0.2.0, In2 open | **128/131** | 50 (48 GND islands, 2 signal) | **0** | **3,938 mm** | 544 | **505 s** | 1.00 | **391 / 368 MB** |
+| Agent Bud, SwiftRoute v0.2.0, planes kept free | 113/131 | **21** (all signal) | **0** | 3,556 mm | 522 | 1,892 s | 1.00 | 406 / 350 MB |
 | Agent Bud, Freerouting, In2 open | 108/131 | 30 (26 signal, 4 GND) | 3 | 4,139 mm | **332** | 6,896 s | 1.09 | 2,561 / 1,712 MB |
 
 - **Against v0.1.0:**
   - BLDC went from 92 to 105 complete nets, and from 22 to 8 unconnected.
   - Agent Bud with In2 open went from 116 to 128 complete, and its signal nets from 15 to 2 unconnected.
 - **Planes kept free:** routing without `--route-planes` leaves the ground plane whole, with no GND islands. It completes fewer nets, but leaves the fewest connections open of any run. That is the setup to use when the board relies on its planes.
-- **Vias:** wend still adds about 1.6–1.7× Freerouting's vias. Part of that is the extra nets it completes. Raise `via_cost`, or use `vias NET PERCENT` on fast nets, where vias matter.
+- **Vias:** SwiftRoute still adds about 1.6–1.7× Freerouting's vias. Part of that is the extra nets it completes. Raise `via_cost`, or use `vias NET PERCENT` on fast nets, where vias matter.
 - **Load and timing:**
-  - Up to three wend runs shared the machine. The BLDC run took 565 s here; alone it took 292 s with via cost 800.
+  - Up to three SwiftRoute runs shared the machine. The BLDC run took 565 s here; alone it took 292 s with via cost 800.
   - The planes-free Agent Bud run took 1,447 s alone with via cost 800.
-  - CPU time equals wall time for wend: it uses one core.
+  - CPU time equals wall time for SwiftRoute: it uses one core.
 
 ## Timing, per stage
 
@@ -130,12 +130,12 @@ Every stage of every run is wall time from `tools/measure.py`. Freerouting's DSN
 | Run | Export | Route | Import | Total |
 |---|---|---|---|---|
 | BLDC, Freerouting, fair task | – | 1,427.7 s | 0.5 s | 1,428.2 s |
-| BLDC, wend v0.2.0 | 20.1 s | 565.1 s | 2.1 s | 587.2 s |
+| BLDC, SwiftRoute v0.2.0 | 20.1 s | 565.1 s | 2.1 s | 587.2 s |
 | Agent Bud, Freerouting, In2 open | – | 6,896.0 s | 0.5 s | 6,896.5 s |
-| Agent Bud, wend v0.2.0, In2 open | 3.4 s | 505.1 s | 1.3 s | 509.8 s |
-| Agent Bud, wend v0.2.0, planes kept free | 3.6 s | 1,891.7 s | 1.0 s | 1,896.3 s |
+| Agent Bud, SwiftRoute v0.2.0, In2 open | 3.4 s | 505.1 s | 1.3 s | 509.8 s |
+| Agent Bud, SwiftRoute v0.2.0, planes kept free | 3.6 s | 1,891.7 s | 1.0 s | 1,896.3 s |
 
-**Inside wend.** Since v0.2.0, `report.txt` ends with `time` lines. On BLDC (v0.2.0 defaults, one run beside other jobs, 457 s in all):
+**Inside SwiftRoute.** Since v0.2.0, `report.txt` ends with `time` lines. On BLDC (v0.2.0 defaults, one run beside other jobs, 457 s in all):
 
 | Phase | Time | Share |
 |---|---|---|
@@ -172,14 +172,14 @@ Adopted: branch-only rerouting, history step 100 and `--tries`. Local negotiatio
 
 ### BLDC: 112 of 112 nets, no DRC errors
 
-BLDC has two ground planes, In1 and In2. The board as shipped runs 1,102 mm of tracks on In2, and its README says spare GPIOs were left unconnected for lack of room. So the plane layers are routable. This run lets wend use them but keeps In1 nearly whole:
+BLDC has two ground planes, In1 and In2. The board as shipped runs 1,102 mm of tracks on In2, and its README says spare GPIOs were left unconnected for lack of room. So the plane layers are routable. This run lets SwiftRoute use them but keeps In1 nearly whole:
 
 ```
 python3 bridge/kicad_bridge.py export board.kicad_pcb board.wb --route-planes      # guards pours (default auto)
-wend route board.wb --out out --pause never --tries 4 --hints in1.txt          # in1.txt: prefer * In1.Cu 10000
+swiftroute route board.wb --out out --pause never --tries 4 --hints in1.txt          # in1.txt: prefer * In1.Cu 10000
 ```
 
-| | wend, this run | wend v0.2.0 | Freerouting 2.4.1 |
+| | SwiftRoute, this run | SwiftRoute v0.2.0 | Freerouting 2.4.1 |
 |---|---|---|---|
 | Nets complete (KiCad) | **112 / 112** | 105 / 112 | 75 / 112 |
 | Unconnected items | **0** | 8 | 46 |
@@ -207,7 +207,7 @@ Agent Bud's finishing step pours ground on F.Cu, B.Cu and In4.Cu after routing. 
 python3 tools/ab_finish.py placed.kicad_pcb board.kicad_pcb                 # the project's pours, added first
 python3 bridge/kicad_bridge.py export board.kicad_pcb board.wb --keep all --route-planes \
         --trust-zones planes --thermal roomy
-wend route board.wb --out out --pause never --hints in4.txt                 # prefer * In4.Cu 10000
+swiftroute route board.wb --out out --pause never --hints in4.txt                 # prefer * In4.Cu 10000
 ```
 
 - `--trust-zones planes` counts only inner planes as joining a poured net's pads. Each ground pad on F.Cu or B.Cu then gets a via down to In2 or In4, and no outer pour island is left on its own.
@@ -217,8 +217,8 @@ The bridge also had a bug, found here and fixed: with `--keep all` it grouped pa
 
 | | Nets complete | Unconnected | DRC errors |
 |---|---|---|---|
-| wend v0.2.0, In2 open, finish pours after | 129 / 131 | 2 | 27 starved thermals |
-| wend, pours before export (this run) | 127 / 131, **GND complete** | 4 | 23 starved thermals |
+| SwiftRoute v0.2.0, In2 open, finish pours after | 129 / 131 | 2 | 27 starved thermals |
+| SwiftRoute, pours before export (this run) | 127 / 131, **GND complete** | 4 | 23 starved thermals |
 | Freerouting, finish pours after | 109 / 131 | 26 | 3 clearance, 3 starved thermals |
 
 The four nets left (SW_0V9, VBAT, VBUS, VDD_CPU) all end at one tight cluster: the 0.4 mm-pitch U6 chip-scale package, with L2 and U11 beside it and the J5 camera connector under it on B.Cu. Their classes ask for 0.15 and 0.3 mm tracks. Route time was 802 s on one thread, with 441 MB peak memory.
@@ -243,17 +243,17 @@ A faster search, a dearer via in negotiation (3200) and group moves (`shake`). E
 
 | BLDC | Nets complete | Unconnected | DRC errors | Vias | Track | Route time | Peak memory |
 |---|---|---|---|---|---|---|---|
-| wend, seed 1 | 112 / 112 | 0 | 0 | 165 | 2,880 mm | 36 s | 378 MB |
-| wend, seed 2 | 112 / 112 | 0 | 0 | **159** | 2,865 mm | 43 s | 363 MB |
-| wend, seed 3 | 112 / 112 | 0 | 0 | 163 | 2,864 mm | 64 s | 384 MB |
-| wend, seed 4 | 111 / 112 | 1 | 0 | 155 | 2,864 mm | 64 s | 380 MB |
-| wend v0.3.0, seed 1 | 112 / 112 | 0 | 0 | 200 | 2,857 mm | 65 s | 315 MB |
+| SwiftRoute, seed 1 | 112 / 112 | 0 | 0 | 165 | 2,880 mm | 36 s | 378 MB |
+| SwiftRoute, seed 2 | 112 / 112 | 0 | 0 | **159** | 2,865 mm | 43 s | 363 MB |
+| SwiftRoute, seed 3 | 112 / 112 | 0 | 0 | 163 | 2,864 mm | 64 s | 384 MB |
+| SwiftRoute, seed 4 | 111 / 112 | 1 | 0 | 155 | 2,864 mm | 64 s | 380 MB |
+| SwiftRoute v0.3.0, seed 1 | 112 / 112 | 0 | 0 | 200 | 2,857 mm | 65 s | 315 MB |
 | Freerouting 2.4.1, fair run | 75 / 112 | 46 | 20 | 163 | | 1,428 s | 2.35 GB |
 | The board as shipped | complete | | | 173 | | | |
 
 Vias are counted on the 115 signal nets, kept and new alike. A router that leaves nets out also leaves out their vias, so compare on the nets both finished:
 
-| Signal nets that Freerouting finished | Freerouting | wend, seed 2 | wend v0.3.0 | Shipped board |
+| Signal nets that Freerouting finished | Freerouting | SwiftRoute, seed 2 | SwiftRoute v0.3.0 | Shipped board |
 |---|---|---|---|---|
 | Fair run, 80 nets | 116 | **86** | 109 | 92 |
 | `fr_bldc_all`, 92 nets | 131 | **105** | 135 | 115 |
@@ -264,7 +264,7 @@ Where the gains came from:
 - **Via price 3200 in negotiation, not 1600.** The via count barely moved, but in a sweep with group moves off, all 6 runs (seeds 1–3, wrong-direction charge 60 and 30) joined all 103 nets. At 1600, 1 seed in 4 did.
 - **Group moves.** 186–192 vias down to 155–165, in 20–39 s. They need patience: capped at 8 rounds of negotiation per move they stuck at 175 vias, against 156 with 16 or more. A wrong-direction charge of 5% in these moves beat 20% and 60%.
 
-Agent Bud, same export as the 127 / 131 run above, seed 1: 126 of 131 nets by wend's checker, 652 vias against 779, 607 s against 802 s, 613 MB. Still not complete.
+Agent Bud, same export as the 127 / 131 run above, seed 1: 126 of 131 nets by SwiftRoute's checker, 652 vias against 779, 607 s against 802 s, 613 MB. Still not complete.
 
 
 ## Electrical quality, 2026-12-23
@@ -284,7 +284,7 @@ BLDC, routed **without** the spec so far (its rail currents and noise limits are
 
 | | Over the limit | Not joined | Copper loss | Largest failures |
 |---|---|---|---|---|
-| wend, 159 vias | 7 of 121 | 0 | 0.88 W | I_A, I_B and I_C pass the bridge's switching loops; +3V3 drops 37 mV against 33 |
+| SwiftRoute, 159 vias | 7 of 121 | 0 | 0.88 W | I_A, I_B and I_C pass the bridge's switching loops; +3V3 drops 37 mV against 33 |
 | Freerouting, fair run | 43 of 115 | 36 | 1.12 W | nets not joined |
 
 Not done yet: BLDC with the spec, and Freerouting on the random boards.
@@ -293,8 +293,8 @@ Not done yet: BLDC with the spec, and Freerouting on the random boards.
 
 | Board | Router alone | Finished at the desk | Checked by |
 |---|---|---|---|
-| Agent Bud | 126 of 131 nets, 652 vias | **131 of 131, 579 vias** | wend's checker; KiCad: 0 unconnected, 27 DRC errors, all starved thermals (28 before) |
-| BLDC, seed 4 | 111 of 112 nets, 155 vias | **112 of 112, 155 vias** | wend's checker; KiCad: 0 unconnected, 0 DRC errors |
+| Agent Bud | 126 of 131 nets, 652 vias | **131 of 131, 579 vias** | SwiftRoute's checker; KiCad: 0 unconnected, 27 DRC errors, all starved thermals (28 before) |
+| BLDC, seed 4 | 111 of 112 nets, 155 vias | **112 of 112, 155 vias** | SwiftRoute's checker; KiCad: 0 unconnected, 0 DRC errors |
 
 85 of Agent Bud's 652 vias joined nothing that wasn't joined without them. `tidy *` removes them on nets that carry no current by the spec. The router now prunes such copper itself; that has only been tested on boards where there was none.
 
@@ -304,7 +304,7 @@ Cost on these boards: `look` 25 to 30 ms and 12 MB, `verify` 0.1 to 0.5 s and 12
 
 ## Through Specctra DSN, 2026-12-23
 
-The same boards, but read from KiCad's DSN export by wend itself and sent back as a session, which KiCad's own importer read. Seed 1 unless it says otherwise.
+The same boards, but read from KiCad's DSN export by SwiftRoute itself and sent back as a session, which KiCad's own importer read. Seed 1 unless it says otherwise.
 
 | Board | Nets routed | Vias | Time | Too close, by KiCad's exact shapes |
 |---|---|---|---|---|
@@ -315,5 +315,5 @@ The same boards, but read from KiCad's DSN export by wend itself and sent back a
 
 - **Reading:** all 25 DSN files at hand were read. On BLDC, 597 of 599 pads match the bridge's export within 2 nm. The other 2 are pads at odd angles, which the bridge takes as boxes and the DSN reader follows. On Agent Bud all 783 match within 1 um. No wrong net, layer or clearance.
 - **Writing:** every routed track and via arrived in KiCad exactly, and no part moved.
-- **Not run:** KiCad's full DRC on these boards. The check above covers clearances, hole distances, keepouts and the board's edge. After filling the pours, the only open connections were the net wend reported on BLDC, and one ground pad on a cut-off piece of pour on the two-layer board.
+- **Not run:** KiCad's full DRC on these boards. The check above covers clearances, hole distances, keepouts and the board's edge. After filling the pours, the only open connections were the net SwiftRoute reported on BLDC, and one ground pad on a cut-off piece of pour on the two-layer board.
 - **Agent Bud's file is older than its board.** Three keepouts were added since, so 17 tracks cross them; none cross the keepouts that the file has. The bridge's 126 of 131 came from the current board with a 0.2 mm edge, so the two counts aren't a fair comparison. Export a fresh DSN before routing.

@@ -1,6 +1,6 @@
 # Electrical routing
 
-A board can have every net joined, few vias and no DRC errors, and still not work: a 5 A rail in a 0.2 mm track, or a sense line beside a switch node. This is how wend is told what the circuit needs, how the result is measured, and what the router does about it.
+A board can have every net joined, few vias and no DRC errors, and still not work: a 5 A rail in a 0.2 mm track, or a sense line beside a switch node. This is how SwiftRoute is told what the circuit needs, how the result is measured, and what the router does about it.
 
 ## The spec: `BOARD.elec.json`
 

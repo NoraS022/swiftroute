@@ -1,9 +1,9 @@
 # Working with any PCB program: Specctra DSN and SES
 
-Most PCB programs can hand a board to a router as a Specctra design file (`.dsn`) and read the result back as a session file (`.ses`). wend does both by itself: no KiCad, no Python.
+Most PCB programs can hand a board to a router as a Specctra design file (`.dsn`) and read the result back as a session file (`.ses`). SwiftRoute does both by itself: no KiCad, no Python.
 
 ```
-wend route board.dsn --out r --pause never          # writes r/routes.ses, among the rest
+swiftroute route board.dsn --out r --pause never          # writes r/routes.ses, among the rest
 ```
 
 Then import `r/routes.ses` in your PCB program, refill its copper pours, and run its design rule check.
@@ -22,17 +22,17 @@ Try it with `examples/tiny.dsn`.
 
 ## The same in steps
 
-`wend route board.dsn` does the first two. The steps apart are for finishing by hand:
+`swiftroute route board.dsn` does the first two. The steps apart are for finishing by hand:
 
 ```
-wend import board.dsn board.wb                      # also writes board.wb.map, for the way back
-wend route board.wb --out r --pause never
-wend look board.wb r/routes.wr                      # AGENTS.md
-wend edit board.wb r/routes.wr edits.txt
-wend ses board.wb r/routes.wr done.ses              # after edits: make the session again
+swiftroute import board.dsn board.wb                      # also writes board.wb.map, for the way back
+swiftroute route board.wb --out r --pause never
+swiftroute look board.wb r/routes.wr                      # AGENTS.md
+swiftroute edit board.wb r/routes.wr edits.txt
+swiftroute ses board.wb r/routes.wr done.ses              # after edits: make the session again
 ```
 
-Coordinates in wend are the DSN's, but with y pointing down.
+Coordinates in SwiftRoute are the DSN's, but with y pointing down.
 
 ## Options
 
@@ -54,7 +54,7 @@ For `import`, and for `route` when it is given a `.dsn`:
 
 ## What DSN doesn't carry
 
-| Missing | What wend does |
+| Missing | What SwiftRoute does |
 |---|---|
 | Copper to edge, hole to hole | the two options above |
 | Sizes of pad holes | takes the hole to be as large as its pad, which is safe |
@@ -62,7 +62,7 @@ For `import`, and for `route` when it is given a `.dsn`:
 | How pours are filled | trusts a plane over most of the board to join every pad of its net on that layer; a smaller one joins the pads it overlaps. Your program's fill has the last word |
 | Layer stack, currents, noise | nothing: for an electrical spec ([ELECTRICAL.md](ELECTRICAL.md)) use the KiCad bridge |
 
-**On a board without a solid ground layer**, tracks can cut an outer pour into pieces, and a pad may end up on a piece of its own. wend can't see that; your program's rule check can. It happened to 1 ground pad on a two-layer test board of 72 parts. Join it with a via or a short track.
+**On a board without a solid ground layer**, tracks can cut an outer pour into pieces, and a pad may end up on a piece of its own. SwiftRoute can't see that; your program's rule check can. It happened to 1 ground pad on a two-layer test board of 72 parts. Join it with a via or a short track.
 
 With KiCad, prefer the bridge ([GUIDE.md](GUIDE.md)): it reads the filled pours, the edge rule and the drills from the board itself.
 
@@ -71,4 +71,4 @@ With KiCad, prefer the bridge ([GUIDE.md](GUIDE.md)): it reads the filled pours,
 - Blind and buried vias. A class needs a via through all layers.
 - Filled wires (`(wire (polygon ...))`) stay as obstacles, but can't be written back unless locked; a note says so.
 - Clearances by pair of classes (`class_class`) and region rules are ignored.
-- Tracks end on the pad's copper, on wend's grid, not always at the pad's exact centre.
+- Tracks end on the pad's copper, on SwiftRoute's grid, not always at the pad's exact centre.

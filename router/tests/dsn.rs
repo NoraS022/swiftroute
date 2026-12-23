@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn wend(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wend")).current_dir(dir).args(args).output().unwrap()
+fn swiftroute(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_swiftroute")).current_dir(dir).args(args).output().unwrap()
 }
 
 fn text(o: &Output) -> String {
@@ -46,7 +46,7 @@ fn pads(wb: &str) -> std::collections::HashMap<String, (String, u32, i64, i64, i
 #[test]
 fn reads_a_board_as_other_programs_write_it() {
     let dir = folder("read", &example());
-    let o = wend(&dir, &["import", "b.dsn"]);
+    let o = swiftroute(&dir, &["import", "b.dsn"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(text(&o).contains("4 parts, 13 pads, 4 nets (3 to route, 1 poured), 4 layers"), "{}", text(&o));
     assert!(text(&o).contains("R9"), "a part without a place is named: {}", text(&o));
@@ -74,7 +74,7 @@ fn reads_a_board_as_other_programs_write_it() {
 #[test]
 fn routes_it_and_writes_a_session() {
     let dir = folder("route", &example());
-    let o = wend(&dir, &["route", "b.dsn", "--out", "r"]);
+    let o = swiftroute(&dir, &["route", "b.dsn", "--out", "r"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(text(&o).contains("clearance clean connected 4 of 4"), "{}", text(&o));
     let ses = std::fs::read_to_string(dir.join("r/routes.ses")).unwrap();
@@ -91,7 +91,7 @@ fn routes_it_and_writes_a_session() {
         .map(|l| l.split_whitespace().map_while(|w| w.parse().ok()).collect()).filter(|v: &Vec<i64>| v.len() == 2).collect();
     assert!(corners.iter().any(|c| (9000..=15000).contains(&c[0]) && (41250..=43750).contains(&c[1])), "{:?}", corners);
     // The same from the routes, as after an edit.
-    let o = wend(&dir, &["ses", "r/board.wb", "r/routes.wr", "again.ses"]);
+    let o = swiftroute(&dir, &["ses", "r/board.wb", "r/routes.wr", "again.ses"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert_eq!(std::fs::read_to_string(dir.join("again.ses")).unwrap(), ses);
 }
@@ -100,7 +100,7 @@ fn routes_it_and_writes_a_session() {
 fn loose_copper_goes_back_when_kept() {
     let dir = folder("keep", &example().replace("(type protect)", "(type route)"));
     for (keep, there) in [("all", true), ("none", false)] {
-        let o = wend(&dir, &["route", "b.dsn", "--keep", keep, "--out", keep]);
+        let o = swiftroute(&dir, &["route", "b.dsn", "--keep", keep, "--out", keep]);
         assert_eq!(o.status.code(), Some(0), "{}", text(&o));
         assert_eq!(std::fs::read_to_string(dir.join(keep).join("routes.ses")).unwrap().contains("110000 4000"), there);
     }
@@ -122,7 +122,7 @@ fn broken_files_get_an_answer_not_a_crash() {
     ];
     for (k, (dsn, says)) in cases.iter().enumerate() {
         let dir = folder(&format!("broken{}", k), dsn);
-        let o = wend(&dir, &["import", "b.dsn"]);
+        let o = swiftroute(&dir, &["import", "b.dsn"]);
         assert_eq!(o.status.code(), Some(1), "case {}: {}", k, text(&o));
         assert!(text(&o).contains(says), "case {} should say `{}`: {}", k, says, text(&o));
     }
@@ -131,7 +131,7 @@ fn broken_files_get_an_answer_not_a_crash() {
     let dir = folder("holes", "");
     for w in words.windows(2).filter(|w| w[1] > w[0] + 1).step_by(3) {
         std::fs::write(dir.join("b.dsn"), format!("{}{}", &whole[..w[0]], &whole[w[1]..])).unwrap();
-        let o = wend(&dir, &["import", "b.dsn"]);
+        let o = swiftroute(&dir, &["import", "b.dsn"]);
         assert!(matches!(o.status.code(), Some(0 | 1)), "without `{}`: {}", &whole[w[0]..w[1]], text(&o));
     }
 }

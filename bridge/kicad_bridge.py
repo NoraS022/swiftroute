@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright 2026 nora. This file only; the rest of wend is under LICENSE.
-"""KiCad <-> wend. Uses KiCad's own Python module (pcbnew), so run it with the Python that KiCad
+# Copyright 2026 nora. This file only; the rest of SwiftRoute is under LICENSE.
+"""KiCad <-> swiftroute. Uses KiCad's own Python module (pcbnew), so run it with the Python that KiCad
 ships with or links against.
 
-    kicad_bridge.py export BOARD.kicad_pcb OUT.wb [options]     board -> wend board file
+    kicad_bridge.py export BOARD.kicad_pcb OUT.wb [options]     board -> swiftroute board file
     kicad_bridge.py import BOARD.kicad_pcb ROUTES.wr OUT.kicad_pcb [--map OUT.wb.json]
     kicad_bridge.py drc BOARD.kicad_pcb [--json FILE]          KiCad's own DRC, summarised
     kicad_bridge.py spice METRICS.txt OUT.lib --board BOARD.kicad_pcb [--map OUT.wb.json]
@@ -13,7 +13,7 @@ ships with or links against.
 Export options:
     --pitch MM           grid pitch (default: half of the smallest width + clearance)
     --keep pours|all|none  which existing tracks and vias stay (default pours: those of nets that
-                         wend doesn't route); `all` keeps every track and routes what is missing
+                         swiftroute doesn't route); `all` keeps every track and routes what is missing
     --route-planes       allow tracks on plane layers (inner layers a single pour covers)
     --guard-pours auto|all|none  keep other nets' tracks off the filled copper of poured nets, so
                          no track splits a pour; vias may pass (default auto: every poured net
@@ -649,7 +649,7 @@ def export(args):
             if lc:
                 clr = max(clr, lc)
             if net in ids:
-                # A poured net's pads are terminals too: wend skips the net if every pad is on one
+                # A poured net's pads are terminals too: swiftroute skips the net if every pad is on one
                 # of its zone layers, and otherwise fans the others out to the zone with vias.
                 tag = "pad"
                 extra = [island_of[id(p)]] if island_of.get(id(p)) else []
@@ -1054,7 +1054,7 @@ def write_lib(metrics, out, board_path, mp):
     nets, couples, pitch, layers = read_metrics(metrics)
     names = mp["layers"]
     models = layer_models(board_path, names)
-    lines = [f"* wend parasitics from {metrics}", "* Estimates: closed-form R, L, C per net (3-section ladder),",
+    lines = [f"* swiftroute parasitics from {metrics}", "* Estimates: closed-form R, L, C per net (3-section ladder),",
              "* via L/C, and coupling between nets that run near each other. Not a field solver.", ""]
     rlc = {}
     for name, n in nets.items():
@@ -1111,7 +1111,7 @@ def spice_eval(args):
         nets, pairs, rlc = write_lib(os.path.join(d, "metrics.txt"), lib, args.board, mp)
         worst = sorted(pairs.items(), key=lambda kv: -kv[1]["len"])[: args.top]
         longest = sorted((n for n in rlc), key=lambda n: -nets[n]["len"])[: args.top]
-        deck = [f"* wend candidate {d}", f".include {os.path.abspath(lib)}", "Vs src 0 PULSE(0 3.3 1n 0.5n 0.5n 20n 40n)"]
+        deck = [f"* swiftroute candidate {d}", f".include {os.path.abspath(lib)}", "Vs src 0 PULSE(0 3.3 1n 0.5n 0.5n 20n 40n)"]
         meas = []
         for k, n in enumerate(longest):
             s = spice_name(n)

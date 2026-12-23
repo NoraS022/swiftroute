@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Benchmark wend end to end on KiCad boards: export, route, import, KiCad DRC.
+"""Benchmark swiftroute end to end on KiCad boards: export, route, import, KiCad DRC.
 
-    bench.py --wend BIN --work DIR [--runs N] [--name NAME BOARD.kicad_pcb [-- EXPORT_OPTS...] [-- ROUTE_OPTS...]]...
+    bench.py --swiftroute BIN --work DIR [--runs N] [--name NAME BOARD.kicad_pcb [-- EXPORT_OPTS...] [-- ROUTE_OPTS...]]...
 
 Each board is copied (with its .kicad_pro) into DIR/NAME, never touched in place. For each run it
 records wall time and peak memory of each stage, the checker's verdict, the nets
@@ -9,7 +9,7 @@ connected, vias, track length, and KiCad's DRC errors and unconnected items. Wri
 and DIR/bench.json.
 
 Simpler form, one board per --board option:
-    bench.py --wend BIN --work DIR --board NAME=PATH[:EXPORT_OPTS[:ROUTE_OPTS]] ...
+    bench.py --swiftroute BIN --work DIR --board NAME=PATH[:EXPORT_OPTS[:ROUTE_OPTS]] ...
 (options inside the colon-separated parts are split on spaces.)
 """
 
@@ -67,16 +67,16 @@ def drc(board, log):
     return {"drc_errors": len(errors), "drc_kinds": kinds, "unconnected": len(r.get("unconnected_items", []))}
 
 
-def bench_board(name, path, export_opts, route_opts, wend, work, runs):
+def bench_board(name, path, export_opts, route_opts, swiftroute, work, runs):
     d = os.path.join(work, name)
     os.makedirs(d, exist_ok=True)
     log = os.path.join(d, "bench.log")
     open(log, "w").close()
     wb_only = path.endswith(".wb")
     if wb_only:
-        # A wend board file: route only, no KiCad steps.
+        # A swiftroute board file: route only, no KiCad steps.
         shutil.copy(path, os.path.join(d, "board.wb"))
-        return route_runs(name, path, d, log, wend, route_opts, runs, {"export_s": None, "export_mb": None}, {}, None)
+        return route_runs(name, path, d, log, swiftroute, route_opts, runs, {"export_s": None, "export_mb": None}, {}, None)
     shutil.copy(path, os.path.join(d, "board.kicad_pcb"))
     pro = os.path.splitext(path)[0] + ".kicad_pro"
     if not os.path.exists(pro):
@@ -93,18 +93,18 @@ def bench_board(name, path, export_opts, route_opts, wend, work, runs):
     rc, t_exp, m_exp = timed([sys.executable, BRIDGE, "export", "board.kicad_pcb", "board.wb"] + export_opts, d, log)
     if rc != 0:
         return {"name": name, "error": "export failed, see " + log}
-    return route_runs(name, path, d, log, wend, route_opts, runs, {"export_s": round(t_exp, 2), "export_mb": round(m_exp, 1)},
+    return route_runs(name, path, d, log, swiftroute, route_opts, runs, {"export_s": round(t_exp, 2), "export_mb": round(m_exp, 1)},
                       base, export_opts)
 
 
-def route_runs(name, path, d, log, wend, route_opts, runs, exp, base, export_opts):
+def route_runs(name, path, d, log, swiftroute, route_opts, runs, exp, base, export_opts):
     head = open(os.path.join(d, "board.wb")).read(4000)
     grid = re.search(r"^pitch (\d+)", head, re.M)
     rows = []
     for k in range(runs):
         out = f"run{k + 1}"
         shutil.rmtree(os.path.join(d, out), ignore_errors=True)
-        rc, t_route, m_route = timed([wend, "route", "board.wb", "--out", out, "--pause", "never"] + route_opts, d, log)
+        rc, t_route, m_route = timed([swiftroute, "route", "board.wb", "--out", out, "--pause", "never"] + route_opts, d, log)
         v = parse_verdict(os.path.join(d, out, "report.txt"))
         row = {"run": k + 1, "exit": rc, "route_s": round(t_route, 2), "route_mb": round(m_route, 1)}
         row.update(v)
@@ -138,7 +138,7 @@ def route_runs(name, path, d, log, wend, route_opts, runs, exp, base, export_opt
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--wend", required=True)
+    ap.add_argument("--swiftroute", required=True)
     ap.add_argument("--work", required=True)
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--board", action="append", default=[], help="NAME=PATH[:EXPORT_OPTS[:ROUTE_OPTS]]")
@@ -152,7 +152,7 @@ def main():
         eo = parts[1].split() if len(parts) > 1 else []
         ro = parts[2].split() if len(parts) > 2 else []
         print(f"== {name}", flush=True)
-        r = bench_board(name, path, eo, ro, os.path.abspath(a.wend), a.work, a.runs)
+        r = bench_board(name, path, eo, ro, os.path.abspath(a.swiftroute), a.work, a.runs)
         results.append(r)
         print(json.dumps({k: r.get(k) for k in ("export_s", "route_s_median", "route_mb", "last", "drc_after")}), flush=True)
     json.dump(results, open(os.path.join(a.work, "bench.json"), "w"), indent=1)

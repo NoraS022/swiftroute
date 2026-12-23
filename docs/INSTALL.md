@@ -1,12 +1,12 @@
-# Installing wend
+# Installing SwiftRoute
 
-wend is plain Rust with no libraries beyond the standard one. It is developed on x86-64 Linux; other systems are untested.
+SwiftRoute is plain Rust with no libraries beyond the standard one. It is developed on x86-64 Linux; other systems are untested.
 
 ## What you need
 
 | For | Install |
 |---|---|
-| The router and the desk (`wend`) | Rust with `cargo`, edition 2024 (1.85 or later) |
+| The router and the desk (`swiftroute`) | Rust with `cargo`, edition 2024 (1.85 or later) |
 | Boards from other programs, as Specctra DSN | nothing more |
 | Going to and from KiCad (`bridge/kicad_bridge.py`) | KiCad with its Python module, `pcbnew`, and `kicad-cli` |
 | Electrical scores (`tools/elec.py`) | Python 3 and NumPy |
@@ -17,7 +17,7 @@ Developed with KiCad 10.0.9, Rust 1.100 and Python 3.14. Other versions are unte
 ## Build
 
 ```bash
-git clone <this repository> wend && cd wend
+git clone <this repository> swiftroute && cd swiftroute
 cargo build --release                              # about 4 seconds
 export PATH="$PWD/target/release:$PATH"
 ```
@@ -25,7 +25,7 @@ export PATH="$PWD/target/release:$PATH"
 Check it:
 
 ```bash
-wend route examples/tiny.wb --out /tmp/tiny        # "done: every net routed", exit status 0
+swiftroute route examples/tiny.wb --out /tmp/tiny        # "done: every net routed", exit status 0
 python3 -c "import pcbnew; print(pcbnew.Version())"   # KiCad's module is found
 python3 tools/elec_test.py                         # "all checks passed"
 ```
@@ -41,7 +41,7 @@ cargo test                                         # the checker against its spe
 ## For Claude Code
 
 ```bash
-ln -s "$PWD/skill" ~/.claude/skills/wend
+ln -s "$PWD/skill" ~/.claude/skills/swiftroute
 ```
 
-`/wend` then teaches the agent the whole loop.
+`/swiftroute` then teaches the agent the whole loop.

@@ -2,7 +2,7 @@
 //! early exits, a search instead of a certificate), and compared with the checker on a great many
 //! random and borderline inputs. If a change to `src/lib.rs` fails here, the change is wrong.
 
-use wend_check::*;
+use swiftroute_check::*;
 
 mod spec {
     use super::*;

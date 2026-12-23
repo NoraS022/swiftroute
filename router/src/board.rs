@@ -2,7 +2,7 @@
 //! writes. See docs/FORMATS.md. All lengths are nanometres from the area's corner.
 
 use crate::text::{is, lines, nat, read, string, Line};
-use wend_check::{Area, Item, DRILL, VIA};
+use swiftroute_check::{Area, Item, DRILL, VIA};
 
 pub const ANY: u8 = 0;
 pub const ACROSS: u8 = 1; // prefers moves along x
@@ -222,7 +222,7 @@ pub fn load(path: &str) -> Result<Board, String> {
     let bytes = read(path)?;
     let all = lines(&bytes);
     if all.is_empty() || !is(&all[0].words[0], "wend-board") {
-        return Err(format!("`{}` is not a wend board (first line must be `wend-board 1`)", path));
+        return Err(format!("`{}` is not a SwiftRoute board (first line must be `wend-board 1`)", path));
     }
     let mut b = Board {
         path: String::from(path),

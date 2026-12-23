@@ -1,8 +1,8 @@
-//! From routes to the checker's items, and the verdict. The functions called from `wend_check` are
+//! From routes to the checker's items, and the verdict. The functions called from `swiftroute_check` are
 //! the checker; everything else here only prepares their input or explains a refusal.
 
 use crate::route::{Router, ROUTED};
-use wend_check::{Item, Link, COPPER, DRILL, VIA};
+use swiftroute_check::{Item, Link, COPPER, DRILL, VIA};
 
 /// One routed item, and the net and wire it came from (for messages and rip-up).
 pub struct Piece {
@@ -11,11 +11,11 @@ pub struct Piece {
 }
 
 pub struct Verdict {
-    /// The checker's answer on clearance: `wend_check::clean`.
+    /// The checker's answer on clearance: `swiftroute_check::clean`.
     pub clean: bool,
     /// Per net id: whether all of its pads are reached through a checked chain of touching copper.
     pub connected: Vec<bool>,
-    /// `wend_check::lone` held, so `connected` means what it says.
+    /// `swiftroute_check::lone` held, so `connected` means what it says.
     pub roots_ok: bool,
     pub items: usize,
     /// Poured nets whose off-zone pads all reach a via of their own (the rest of the way is the
@@ -153,7 +153,7 @@ impl Router {
         for p in &pieces {
             routed.push(p.item);
         }
-        let clean = wend_check::clean(&self.b.area, &self.b.fixed, &routed);
+        let clean = swiftroute_check::clean(&self.b.area, &self.b.fixed, &routed);
 
         // Connectivity: items are the fixed ones, then the routed ones. One root per net: its
         // first pad. Links come from a search over touching items of the same net; the checker
@@ -200,7 +200,7 @@ impl Router {
                     q += 1;
                     let mut b = 0;
                     while b < members.len() {
-                        if !reached[b] && wend_check::touch(&items[members[a]], &items[members[b]]) {
+                        if !reached[b] && swiftroute_check::touch(&items[members[a]], &items[members[b]]) {
                             reached[b] = true;
                             queue.push(b);
                             links.push(Link { from: members[a] as u32, to: members[b] as u32 });
@@ -211,8 +211,8 @@ impl Router {
             }
             n += 1;
         }
-        let roots_ok = wend_check::lone(&items, &roots);
-        let marks = wend_check::reach(&items, &roots, &links);
+        let roots_ok = swiftroute_check::lone(&items, &roots);
+        let marks = swiftroute_check::reach(&items, &roots, &links);
         let mut connected = vec![false; self.nets.len()];
         let mut n = 1;
         while n < self.nets.len() {
@@ -279,7 +279,7 @@ impl Router {
             }
             let mut b = 0;
             while b < items.len() {
-                if !reached[b] && wend_check::touch(&items[a], &items[b]) {
+                if !reached[b] && swiftroute_check::touch(&items[a], &items[b]) {
                     reached[b] = true;
                     queue.push(b);
                 }
@@ -318,7 +318,7 @@ impl Router {
             q += 1;
             let mut b = 0;
             while b < items.len() {
-                if !reached[b] && wend_check::touch(&items[a], &items[b]) {
+                if !reached[b] && swiftroute_check::touch(&items[a], &items[b]) {
                     reached[b] = true;
                     queue.push(b);
                 }
@@ -342,17 +342,17 @@ impl Router {
         let mut k = 0;
         while k < pieces.len() {
             let e = &pieces[k].item;
-            if !wend_check::placed(&self.b.area, e) {
+            if !swiftroute_check::placed(&self.b.area, e) {
                 out.push((pieces[k].net, 0));
             }
             for f in &self.b.fixed {
-                if !wend_check::fine(e, f) {
+                if !swiftroute_check::fine(e, f) {
                     out.push((pieces[k].net, f.net));
                 }
             }
             let mut m = k + 1;
             while m < pieces.len() {
-                if !wend_check::fine(e, &pieces[m].item) {
+                if !swiftroute_check::fine(e, &pieces[m].item) {
                     out.push((pieces[k].net, pieces[m].net));
                 }
                 m += 1;

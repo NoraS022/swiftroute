@@ -7,7 +7,7 @@ use crate::board::{Board, ACROSS, DOWN};
 use crate::grid::{self, Grid, Maps, BLOCK};
 use crate::hints::Hints;
 use crate::text::Rng;
-use wend_check::Item;
+use swiftroute_check::Item;
 
 pub const OPEN: u8 = 0;
 pub const ROUTED: u8 = 1;

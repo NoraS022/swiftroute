@@ -1,6 +1,6 @@
 # Agent Bud Rev 0.2: electrical spec (draft)
 
-`agentbud.elec.json` tells wend what each net of the board carries and tolerates. **Every current, edge speed and noise limit in it is an estimate.** Nothing was measured, and no datasheet was read for it. It was written from the project's schematic scripts, `docs/DESIGN.md` and `docs/RESEARCH.md`.
+`agentbud.elec.json` tells SwiftRoute what each net of the board carries and tolerates. **Every current, edge speed and noise limit in it is an estimate.** Nothing was measured, and no datasheet was read for it. It was written from the project's schematic scripts, `docs/DESIGN.md` and `docs/RESEARCH.md`.
 
 ## Correct these first
 
@@ -22,7 +22,7 @@
 - **Feedback nets:** the impedance is worked out from the divider resistors in the schematic. The limit is 2% of a 0.6 V reference, 12 mV. Each regulator's own switch node is left out.
 - **Microphones:** 1 mV, a guess at what stays inaudible.
 - **Camera pairs:** matched to 0.1 mm, the figure in the project's layout notes.
-- **Not covered:** the 50 Ω antenna line and the 90 and 100 Ω pairs. wend doesn't check impedance.
+- **Not covered:** the 50 Ω antenna line and the 90 and 100 Ω pairs. SwiftRoute doesn't check impedance.
 
 ## What it says about the finished layout
 

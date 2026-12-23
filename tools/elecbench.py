@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Routes boards that have an electrical spec and reports how the copper does electrically.
 
-    elecbench.py --wend BIN --out DIR [--plain] [--judge] [--export-args "..."] [--route-args "..."] CASE...
+    elecbench.py --swiftroute BIN --out DIR [--plain] [--judge] [--export-args "..."] [--route-args "..."] CASE...
 
 CASE is a directory with board.kicad_pcb and board.elec.json. Without --plain the spec goes to the
 bridge (`export --elec`), so the router knows it. One case at a time, each router run capped at 1 GB.
@@ -32,7 +32,7 @@ def run(case, a):
     rc, _ = capped(ex, p("export.log"))
     if rc:
         return dict(case=name, error="export", log=open(p("export.log")).read()[-600:])
-    rc, wall = capped([a.wend, "route", p("board.wb"), "--out", p("out"), "--pause", "never"] + a.route_args.split(), p("route.log"))
+    rc, wall = capped([a.swiftroute, "route", p("board.wb"), "--out", p("out"), "--pause", "never"] + a.route_args.split(), p("route.log"))
     if rc not in (0, 4):
         return dict(case=name, error=f"route {rc}", log=open(p("route.log")).read()[-600:])
     rc, _ = capped([sys.executable, br, "import", p("board.kicad_pcb"), p("out/routes.wr"), p("routed.kicad_pcb"), "--map", p("board.wb.json")], p("import.log"))
@@ -63,7 +63,7 @@ def row(r):
 HEAD = "case       open over/checks stress    drop   heat   viaK  noise   ind.   bare   loss mW  length  vias   bare   route"
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--wend", required=True); ap.add_argument("--out", required=True); ap.add_argument("--plain", action="store_true"); ap.add_argument("--judge", action="store_true")
+    ap.add_argument("--swiftroute", required=True); ap.add_argument("--out", required=True); ap.add_argument("--plain", action="store_true"); ap.add_argument("--judge", action="store_true")
     ap.add_argument("--export-args", default=""); ap.add_argument("--route-args", default=""); ap.add_argument("cases", nargs="+")
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True); rows = []
     print(HEAD, flush=True)

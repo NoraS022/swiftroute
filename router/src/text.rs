@@ -1,4 +1,4 @@
-//! Reading and writing wend's line-based text files. A line is whitespace-separated tokens; `#`
+//! Reading and writing SwiftRoute's line-based text files. A line is whitespace-separated tokens; `#`
 //! starts a comment. Everything is ASCII, and numbers are plain integers.
 
 pub struct Line {

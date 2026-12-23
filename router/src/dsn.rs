@@ -4,13 +4,13 @@
 //! needs: names, units, via padstacks, placement and kept copper. `session` turns routes into a
 //! `.ses`. The router and the checker see only the `.wb`, as with the KiCad bridge.
 //!
-//! DSN has y up; wend has y down. Geometry is worked out in nm as f64 and rounded outwards for
+//! DSN has y up; SwiftRoute has y down. Geometry is worked out in nm as f64 and rounded outwards for
 //! copper that must be kept clear of, inwards for copper that a track may land on.
 
 use crate::text;
 use std::collections::HashMap;
 use std::fmt::Write;
-use wend_check::{Item, DRILL, VIA};
+use swiftroute_check::{Item, DRILL, VIA};
 
 // ---- The file: words and nested lists
 
@@ -751,7 +751,7 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
     }
     let nl = names.len();
     if nl == 0 || nl > 29 {
-        return Err(format!("{} copper layers; wend takes 1 to 29", nl));
+        return Err(format!("{} copper layers; swiftroute takes 1 to 29", nl));
     }
     let every: u32 = (1 << nl) - 1;
     let bits = |name: &str| -> u32 {
@@ -939,7 +939,7 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
             return Err(format!("class `{}` has no track width, and neither does the board", c.name));
         }
         if class_via[k].is_none() && nl > 1 {
-            return Err(format!("class `{}` has no via through all layers; wend doesn't do blind or buried vias", c.name));
+            return Err(format!("class `{}` has no via through all layers; swiftroute doesn't do blind or buried vias", c.name));
         }
         if !c.only_layers.is_empty() {
             notes.push(format!("class `{}` prefers its layers {} (a high price elsewhere, not a ban)", c.name, c.only_layers.join(" ")));
@@ -1212,7 +1212,7 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
                     continue; // two pads that touch are still two pads to the checker
                 }
                 let (x, y) = (if a < np { &land[a] } else { &kept[a - np].items }, if b < np { &land[b] } else { &kept[b - np].items });
-                if x.iter().any(|e| y.iter().any(|f| wend_check::touch(e, f))) {
+                if x.iter().any(|e| y.iter().any(|f| swiftroute_check::touch(e, f))) {
                     let (p, q) = (find(&mut lead, a), find(&mut lead, b));
                     lead[p.max(q)] = p.min(q);
                 }
@@ -1262,7 +1262,7 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
         }
     }
     if !half.is_empty() {
-        notes.push(format!("the planes of {} don't reach all their pads: wend routes the rest", half.join(" ")));
+        notes.push(format!("the planes of {} don't reach all their pads: swiftroute routes the rest", half.join(" ")));
     }
 
     // ---- Write the board
@@ -1524,11 +1524,11 @@ pub fn session(board: &str, routes: &str, to: &str) -> Result<String, String> {
     let path = map_path(board);
     let src = match std::fs::read_to_string(&path) {
         Ok(s) => s,
-        Err(_) => return Err(format!("`{}` isn't there; `wend import` writes it beside the board", path)),
+        Err(_) => return Err(format!("`{}` isn't there; `swiftroute import` writes it beside the board", path)),
     };
     let m = parse(&src)?;
     if !m.is("wend-map") {
-        return Err(format!("`{}` is not a map that `wend import` wrote", path));
+        return Err(format!("`{}` is not a map that `swiftroute import` wrote", path));
     }
     let quote = m.get("parser").and_then(|p| p.get("string_quote")).and_then(|q| q.at(1)).and_then(|q| q.chars().next()).unwrap_or('"');
     let q = |s: &str| quoted(s, quote);

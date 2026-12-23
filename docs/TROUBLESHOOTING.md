@@ -12,13 +12,13 @@
 | What you see | Why, and what to do |
 |---|---|
 | Exit status 3 and an `ask.md` | Not an error: it is stuck and asks. Answer with hints, or run with `--pause never`. |
-| Exit status 4, a few nets left | Normal on a dense board. Close them with `wend edit` ([AGENTS.md](AGENTS.md)), not with a new run. |
-| The same nets fail with every seed | Usually placement. Look at them with `wend look --net`, then move a part or swap two pins. |
+| Exit status 4, a few nets left | Normal on a dense board. Close them with `swiftroute edit` ([AGENTS.md](AGENTS.md)), not with a new run. |
+| The same nets fail with every seed | Usually placement. Look at them with `swiftroute look --net`, then move a part or swap two pins. |
 | Many nets fail on a 4-layer board with two planes | There may be too few layers for signals. See the table of planes in [GUIDE.md](GUIDE.md#1-tell-it-what-the-board-needs). |
 | It takes minutes | Expected above about 100 nets. For a quick, weaker look: `--set iters=40 --set pres_growth=150 --set stall=8`. |
 | It runs out of memory with `--tries` | Each try needs its own share. Run the seeds one after another with `--set seed=N`. |
 | A hint did nothing | A net that is already routed stays: add `rip NET`. Refused hints are listed in the next `ask.md`, so use `--pause always` to see them. |
-| Exit status 2, or `NOT CLEAN` | The checker refused the copper. That is a bug in wend: keep the files and report it. |
+| Exit status 2, or `NOT CLEAN` | The checker refused the copper. That is a bug in SwiftRoute: keep the files and report it. |
 
 ## Editing
 
@@ -36,7 +36,7 @@
 |---|---|
 | `starved_thermal` | A poured pad has fewer spokes than the rule asks for. Export with `--thermal roomy`, or accept fewer spokes for pads that have their own via to a plane. |
 | Unconnected items on ground | Tracks cut the pour into islands. Add outer pours *before* the export and use `--trust-zones planes`, or keep a plane whole with `--plane-only`. |
-| Clearance or hole errors | wend's checker and KiCad disagree, which is a bug in the bridge. Report it. |
+| Clearance or hole errors | SwiftRoute's checker and KiCad disagree, which is a bug in the bridge. Report it. |
 | Library or silkscreen warnings | They come from the board, not from the routing. |
 
 ## The electrical score

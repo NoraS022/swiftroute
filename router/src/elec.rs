@@ -12,7 +12,7 @@
 
 use crate::route::{Router, ROUTED};
 use crate::verify::Piece;
-use wend_check::{Item, COPPER};
+use swiftroute_check::{Item, COPPER};
 
 /// How far a field reaches, in cells.
 const REACH: i64 = 14;

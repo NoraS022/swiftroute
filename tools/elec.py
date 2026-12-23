@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright 2026 nora. This file only; the rest of wend is under LICENSE.
+# Copyright 2026 nora. This file only; the rest of SwiftRoute is under LICENSE.
 """Electrical figures of a routed board, against what its circuit needs.
 
     elec.py BOARD.kicad_pcb SPEC.json [--json OUT.json] [--all]
-    elec.py BOARD.wb SPEC.json --routes ROUTES.wr        the same from wend's files, without KiCad
+    elec.py BOARD.wb SPEC.json --routes ROUTES.wr        the same from swiftroute's files, without KiCad
 
 SPEC says, per net, what current it carries, how fast it switches and how much noise it stands
 (docs/ELECTRICAL.md). The figures come from the board's own copper: tracks, vias, pads, filled zones.
@@ -116,7 +116,7 @@ def load(path):
 
 
 def load_light(wb, routes):
-    """The same from wend's own files, without KiCad. Ground is taken to fill its zones' layers
+    """The same from swiftroute's own files, without KiCad. Ground is taken to fill its zones' layers
     wherever other copper leaves room; other pours come from the board's guard boxes."""
     b = Board(); b.segs, b.vias, b.pads, b.fills, b.masks = [], [], [], [], {}
     mm = lambda v: int(v) / 1e6

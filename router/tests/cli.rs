@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn wend(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_wend")).current_dir(dir).args(args).output().unwrap()
+fn swiftroute(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_swiftroute")).current_dir(dir).args(args).output().unwrap()
 }
 
 fn text(o: &Output) -> String {
@@ -18,7 +18,7 @@ fn routed(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/tiny.wb"), dir.join("tiny.wb")).unwrap();
-    let o = wend(&dir, &["route", "tiny.wb", "--out", "r"]);
+    let o = swiftroute(&dir, &["route", "tiny.wb", "--out", "r"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(text(&o).contains("clearance clean connected 4 of 4 roots ok"), "{}", text(&o));
     dir
@@ -27,8 +27,8 @@ fn routed(name: &str) -> PathBuf {
 #[test]
 fn routes_the_example_and_checks_it() {
     let dir = routed("route");
-    assert_eq!(wend(&dir, &["check", "r/state.ws"]).status.code(), Some(0));
-    let o = wend(&dir, &["verify", "tiny.wb", "r/routes.wr"]);
+    assert_eq!(swiftroute(&dir, &["check", "r/state.ws"]).status.code(), Some(0));
+    let o = swiftroute(&dir, &["verify", "tiny.wb", "r/routes.wr"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
 }
 
@@ -43,7 +43,7 @@ fn refuses_a_track_across_other_nets() {
     let dir = routed("refuse");
     let before = std::fs::read(dir.join("r/routes.wr")).unwrap();
     std::fs::write(dir.join("edits.txt"), "wire SIG 105,51 F 105,56\n").unwrap();
-    let o = wend(&dir, &["edit", "tiny.wb", "r/routes.wr", "edits.txt"]);
+    let o = swiftroute(&dir, &["edit", "tiny.wb", "r/routes.wr", "edits.txt"]);
     assert_eq!(o.status.code(), Some(4), "{}", text(&o));
     assert!(text(&o).contains("NO"), "{}", text(&o));
     assert_eq!(std::fs::read(dir.join("r/routes.wr")).unwrap(), before, "a refused edit must change nothing");
@@ -57,7 +57,7 @@ fn a_broken_clearance_is_not_clean() {
     let strict = board.replace("class USB width 200000 clearance 150000", "class USB width 200000 clearance 900000");
     assert_ne!(board, strict);
     std::fs::write(dir.join("strict.wb"), strict).unwrap();
-    let o = wend(&dir, &["verify", "strict.wb", "r/routes.wr"]);
+    let o = swiftroute(&dir, &["verify", "strict.wb", "r/routes.wr"]);
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("NOT CLEAN"), "{}", text(&o));
 }

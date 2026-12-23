@@ -1,10 +1,10 @@
-# wend
+# SwiftRoute
 
-wend is a small, independent PCB router with no UI. You keep designing in your PCB program. wend does the routing, and an LLM agent can step in where rules alone fall short.
+SwiftRoute is a small, independent PCB router with no UI. You keep designing in your PCB program. SwiftRoute does the routing, and an LLM agent can step in where rules alone fall short.
 
-- **Text in, text out.** wend reads a board from KiCad, or from any program that writes Specctra DSN, and writes routes, metrics and a resumable state. When it gets stuck, it writes `ask.md` and exits. An agent reads that file, answers with hints (draw a wire, route through a point, avoid a box, change the order) and resumes. `skill/SKILL.md` teaches the loop.
+- **Text in, text out.** SwiftRoute reads a board from KiCad, or from any program that writes Specctra DSN, and writes routes, metrics and a resumable state. When it gets stuck, it writes `ask.md` and exits. An agent reads that file, answers with hints (draw a wire, route through a point, avoid a box, change the order) and resumes. `skill/SKILL.md` teaches the loop.
 - **Judged by a separate checker.** `check/` is 200 lines of exact integer arithmetic that decide clearance and connectivity. The router can be clever or wrong: only routing the checker accepts is reported clean, and hand-drawn wires and hints get no special treatment.
-- **A few candidates, not a tree of them.** `wend candidates` routes variants and keeps at most `--keep` of them. A kept variant can't be worse on every score than another, and the variants must differ from each other. The bridge can estimate RLC and coupling for each and rank them with ngspice.
+- **A few candidates, not a tree of them.** `swiftroute candidates` routes variants and keeps at most `--keep` of them. A kept variant can't be worse on every score than another, and the variants must differ from each other. The bridge can estimate RLC and coupling for each and rank them with ngspice.
 
 ## Documentation
 
@@ -23,9 +23,9 @@ wend is a small, independent PCB router with no UI. You keep designing in your P
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | results, also against Freerouting |
 
 ```
-bridge/    KiCad to wend and back: export, import, DRC, SPICE estimates (Python, pcbnew)
+bridge/    KiCad to SwiftRoute and back: export, import, DRC, SPICE estimates (Python, pcbnew)
 check/     the checker, and its specification as tests
-wend/      the router and the agent's desk
+router/      the router and the agent's desk
 tools/     electrical scores, benchmarks, random boards
 examples/  a tiny board (also as DSN), and electrical specs of two real ones
 skill/     teaches an agent the whole loop (Claude Code)
@@ -35,19 +35,19 @@ skill/     teaches an agent the whole loop (Claude Code)
 
 ```bash
 cargo build --release && export PATH="$PWD/target/release:$PATH"                # Rust 1.85 or later, no other libraries
-wend route examples/tiny.wb --out /tmp/tiny                                      # does it work?
+swiftroute route examples/tiny.wb --out /tmp/tiny                                      # does it work?
 
 B="python3 $PWD/bridge/kicad_bridge.py"
 mkdir work && cp my.kicad_pcb work/board.kicad_pcb && cp my.kicad_pro work/board.kicad_pro
 cd work
 $B export board.kicad_pcb board.wb
-wend route board.wb --out r --pause never                                        # exit 4: a few nets left
-wend look board.wb r/routes.wr                                                   # which ones?
+swiftroute route board.wb --out r --pause never                                        # exit 4: a few nets left
+swiftroute look board.wb r/routes.wr                                                   # which ones?
 $B import board.kicad_pcb r/routes.wr routed.kicad_pcb --map board.wb.json
 cp board.kicad_pro routed.kicad_pro && $B drc routed.kicad_pcb
 ```
 
-With another PCB program, or without KiCad's Python: `wend route board.dsn --out r`, then import `r/routes.ses` ([docs/DSN.md](docs/DSN.md)).
+With another PCB program, or without KiCad's Python: `swiftroute route board.dsn --out r`, then import `r/routes.ses` ([docs/DSN.md](docs/DSN.md)).
 
 For a board that carries real current, write an electrical spec first ([docs/GUIDE.md](docs/GUIDE.md)).
 
@@ -65,14 +65,14 @@ An experiment that works, by one author, not yet used for a board that was made.
 
 **Complete is not the same as ready to make.** The two real boards were routed without an electrical spec. Scored against a draft spec with estimated currents, the finished Agent Bud has 50 of 155 checks over their limit, among them its core supplies ([examples/agentbud](examples/agentbud/README.md)).
 
-On the 80 BLDC nets that Freerouting 2.4.1 also finished, wend used 86 vias and Freerouting 116.
+On the 80 BLDC nets that Freerouting 2.4.1 also finished, SwiftRoute used 86 vias and Freerouting 116.
 
 **How far to trust it.** The checker's code was formally proved to meet its specification, with proofs that aren't part of this repository. `cargo test` compares it with a second, plainly written copy of that specification on millions of cases. The router is ordinary safe Rust with no claim beyond that. Run KiCad's DRC on every finished board.
 
 ## License
 
-- **wend** is free to use, change and share, commercially too, under the [wend Small Company License](LICENSE). The exception is use for the benefit of a company with 20 or more people, or 2,000,000 USD or more in yearly revenue: that needs a separate license, so ask first. This makes wend source-available, not open source.
+- **SwiftRoute** is free to use, change and share, commercially too, under the [SwiftRoute Small Company License](LICENSE). The exception is use for the benefit of a company with 20 or more people, or 2,000,000 USD or more in yearly revenue: that needs a separate license, so ask first. This makes SwiftRoute source-available, not open source.
 - **The files that work with KiCad's Python module** are under the [GPL, version 3 or later](LICENSE-GPL-3.0.txt), because KiCad is: `bridge/kicad_bridge.py`, `tools/elec.py`, `tools/elec_test.py`, `tools/judge.py` and `tools/randboard.py`. The router doesn't link to them; they exchange text files.
 - **To ask for a separate license:** the contact address is not set yet.
 
-What wend builds on is in [THIRD_PARTY.md](THIRD_PARTY.md).
+What SwiftRoute builds on is in [THIRD_PARTY.md](THIRD_PARTY.md).
