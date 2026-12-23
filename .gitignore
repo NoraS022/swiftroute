@@ -1,6 +1,5 @@
-bazel-*
+/target/
 /out/
+/work/
 __pycache__/
 *.pyc
-/build/
-/work/

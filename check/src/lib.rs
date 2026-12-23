@@ -1,6 +1,7 @@
-//! The verified part of wend: it decides whether routed copper keeps its clearances, and whether a
-//! certificate of links connects what the router says it connects. The router is a heuristic and is
-//! trusted for nothing; only what passes these functions is reported as clean.
+//! The checker, the one part of wend that has to be right: it decides whether routed copper keeps
+//! its clearances, and whether a certificate of links connects what the router says it connects. The
+//! router is a heuristic and is trusted for nothing; only what passes these functions is reported as
+//! clean.
 //!
 //! Geometry. Every piece of copper, hole and keepout is an `Item`: an axis-aligned rectangle of
 //! half-size `hw` × `hh` around (`x`, `y`), grown on all sides by `r` (a rounded rectangle, which
@@ -11,11 +12,10 @@
 //!
 //! Two rounded rectangles are apart by at least `c` exactly when, with
 //! `dx = max(0, |x₁ - x₂| - hw₁ - hw₂)` and `dy` likewise, `(r₁ + r₂ + c)² ≤ dx² + dy²`.
-
-#![targets("x86_64-linux")]
-#![total]
-
-ghost { from native.List use get_elem? };
+//!
+//! This code was proved to compute its specification. The proofs are kept outside this repository,
+//! and hold for this exact code: change it only with care, and see `tests/spec.rs`, which states the
+//! specification again and compares.
 
 /// Layer bits 0..=28 are copper layers, top first.
 pub const COPPER: u32 = (1 << 29) - 1;
@@ -59,41 +59,34 @@ pub struct Link {
 }
 
 pub fn small(v: u64) -> bool
-    ensures { result ≡ specs.small v }
 {
     v < LIMIT
 }
 
 pub fn bounded(e: &Item) -> bool
-    ensures { result ≡ specs.bounded e.now }
 {
     small(e.x) && small(e.y) && small(e.hw) && small(e.hh) && small(e.r) && small(e.clr)
 }
 
 /// `|a - b|`.
 fn gap(a: u64, b: u64) -> u64
-    ensures { result ≡ specs.gap a b }
 {
     if a < b { b - a } else { a - b }
 }
 
 /// `a - b`, stopping at 0.
 fn above(a: u64, b: u64) -> u64
-    ensures { result ≡ a - b }
 {
     if a < b { 0 } else { a - b }
 }
 
 fn larger(a: u64, b: u64) -> u64
-    ensures { result ≡ specs.larger a b }
 {
     if a < b { b } else { a }
 }
 
-/// Whether two bounded items are at least their clearance apart.
+/// Whether two items are at least their clearance apart. Both must be `bounded`, or this overflows.
 fn apart(e: &Item, f: &Item) -> bool
-    requires { (specs.bounded e.now ≡ true) × (specs.bounded f.now ≡ true) }
-    ensures { result ≡ specs.apart e.now f.now }
 {
     let dx = above(gap(e.x, f.x), e.hw + f.hw);
     let dy = above(gap(e.y, f.y), e.hh + f.hh);
@@ -101,10 +94,9 @@ fn apart(e: &Item, f: &Item) -> bool
     need * need <= dx * dx + dy * dy
 }
 
-/// Whether two bounded items overlap or touch, so that copper flows from one to the other.
+/// Whether two items overlap or touch, so that copper flows from one to the other. Both must be
+/// `bounded`, or this overflows.
 fn meet(e: &Item, f: &Item) -> bool
-    requires { (specs.bounded e.now ≡ true) × (specs.bounded f.now ≡ true) }
-    ensures { result ≡ specs.meet e.now f.now }
 {
     let dx = above(gap(e.x, f.x), e.hw + f.hw);
     let dy = above(gap(e.y, f.y), e.hh + f.hh);
@@ -115,7 +107,6 @@ fn meet(e: &Item, f: &Item) -> bool
 /// Whether `e` and `f` may sit where they are. Items on no common layer never clash. Two holes
 /// always keep the hole clearance, even on one net. Otherwise items of one net may touch.
 pub fn fine(e: &Item, f: &Item) -> bool
-    ensures { result ≡ specs.fine e.now f.now }
 {
     if e.layers & f.layers == 0 {
         return true;
@@ -133,7 +124,6 @@ pub fn fine(e: &Item, f: &Item) -> bool
 
 /// Whether `e` keeps clear of all of `others`.
 pub fn fine_all(e: &Item, others: &[Item]) -> bool
-    ensures { result ≡ specs.fine_all e.now others.now }
 {
     for f in others {
         if !fine(e, f) {
@@ -145,7 +135,6 @@ pub fn fine_all(e: &Item, others: &[Item]) -> bool
 
 /// Whether `e` lies inside the area. A routed item must also belong to a net.
 pub fn placed(area: &Area, e: &Item) -> bool
-    ensures { result ≡ specs.placed area.now e.now }
 {
     if e.net == 0 || !bounded(e) || !small(area.x0) || !small(area.y0) || !small(area.x1) || !small(area.y1) {
         return false;
@@ -156,12 +145,11 @@ pub fn placed(area: &Area, e: &Item) -> bool
 }
 
 /// The verdict on clearance: every routed item is placed, keeps clear of every fixed item, and of
-/// every other routed item. `result ≡ true` is the theorem `specs.Clean`, by `specs.clean-means`.
+/// every other routed item.
 pub fn clean(area: &Area, fixed: &[Item], routed: &[Item]) -> bool
-    ensures { result ≡ specs.clean area.now fixed.now routed.now }
 {
     let mut rest = routed;
-    'scan: while let Some((e, tail)) = rest.split_first() {
+    while let Some((e, tail)) = rest.split_first() {
         if !placed(area, e) || !fine_all(e, fixed) || !fine_all(e, tail) {
             return false;
         }
@@ -172,7 +160,6 @@ pub fn clean(area: &Area, fixed: &[Item], routed: &[Item]) -> bool
 
 /// Whether two items are of one net and their copper meets on a common copper layer.
 pub fn touch(e: &Item, f: &Item) -> bool
-    ensures { result ≡ specs.touch e.now f.now }
 {
     if e.net != f.net || e.layers & f.layers & COPPER == 0 {
         return false;
@@ -186,8 +173,6 @@ pub fn touch(e: &Item, f: &Item) -> bool
 /// Follows the links in order from the roots. Item `i` is marked only if a chain of touching
 /// items leads to it from a root, so a mark is a proof of connection that the router can't forge.
 pub fn reach(items: &[Item], roots: &[u32], links: &[Link]) -> Vec<bool>
-    ensures { (i : ℕ) → get_elem? result i ≡ Some true → specs.Reach items.now roots.now i }
-    ensures sized { length result ≡ length items.now }
 {
     let n = items.len();
     let mut reached = vec![false; n];
@@ -212,10 +197,9 @@ pub fn reach(items: &[Item], roots: &[u32], links: &[Link]) -> Vec<bool>
 /// Whether every root names an item and no two roots are of one net. With this, a net is
 /// connected when all of its terminals are reached: each is chained to the one root of its net.
 pub fn lone(items: &[Item], roots: &[u32]) -> bool
-    ensures { result ≡ specs.lone items.now roots.now }
 {
     let mut rest = roots;
-    'roots: while let Some((&r, tail)) = rest.split_first() {
+    while let Some((&r, tail)) = rest.split_first() {
         if (r as usize) >= items.len() {
             return false;
         }

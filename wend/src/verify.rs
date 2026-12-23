@@ -1,5 +1,5 @@
 //! From routes to the checker's items, and the verdict. The functions called from `wend_check` are
-//! the verified ones; everything else here only prepares their input or explains a refusal.
+//! the checker; everything else here only prepares their input or explains a refusal.
 
 use crate::route::{Router, ROUTED};
 use wend_check::{Item, Link, COPPER, DRILL, VIA};
@@ -146,7 +146,7 @@ impl Router {
         out
     }
 
-    /// The verified verdict on the current routing.
+    /// The checker's verdict on the current routing.
     pub fn verdict(&self) -> Verdict {
         let pieces = self.all_pieces();
         let mut routed = Vec::new();
@@ -230,7 +230,7 @@ impl Router {
         }
         // A poured net that is fanned out: its pads are joined by the zone, which the checker
         // doesn't see. It counts as done when each pad off the zone's layers reaches one of the
-        // net's vias by touching copper (each touch decided by the verified `touch`).
+        // net's vias by touching copper (each touch decided by the checker's `touch`).
         let mut fanned = 0;
         let mut n = 1;
         while n < self.nets.len() {

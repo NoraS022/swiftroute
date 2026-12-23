@@ -1,7 +1,7 @@
 //! wend: a small PCB router with no UI. It reads a board exported from KiCad, routes it on a grid,
 //! and writes text: a state to resume from, routes for KiCad, metrics, and when it is stuck an
-//! `ask.md` for an agent, who answers with hints and resumes it. Only routing that the verified
-//! checker (`//check:wend_check`) accepts is reported clean.
+//! `ask.md` for an agent, who answers with hints and resumes it. Only routing that the checker
+//! (`../../check`) accepts is reported clean.
 //!
 //! Exit status: 0 done, every net routed and the verdict clean; 3 paused, read ask.md; 4 done but
 //! some nets are not routed (the rest is clean); 2 the checker refused the routing; 1 an error.
@@ -24,13 +24,13 @@ use hints::Hints;
 use route::{Params, Router};
 use std::time::Instant;
 
-const HELP: &str = "wend: a small PCB router for agents, with a verified checker.
+const HELP: &str = "wend: a small PCB router for agents, with a separate checker.
 
   wend route BOARD.wb [--out DIR] [--hints FILE] [--pause stuck|always|never] [--set KEY=N]...
                    [--tries N]     N seeds at once on N threads; keeps the best
   wend resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
   wend candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
-  wend check STATE.ws              the verified verdict, recomputed
+  wend check STATE.ws              the checker's verdict, recomputed
   wend show STATE.ws [--layer L] [--box i0,j0 i1,j1] [--net NET]
   wend export STATE.ws             routes for KiCad, to standard output
   wend metrics STATE.ws            lengths, vias, couplings, to standard output

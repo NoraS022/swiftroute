@@ -5,7 +5,7 @@
 //!   wend edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]] [--net N --box ... --png F: a picture after]
 //!   wend verify BOARD.wb ROUTES.wr
 //!
-//! Every new piece of copper is tested with the verified `fine` and `placed` against all the rest,
+//! Every new piece of copper is tested with the checker's `fine` and `placed` against all the rest,
 //! so a clean board stays clean. `auto` searches a cropped board that holds one net.
 
 use crate::board::{self, Board, Terminal};

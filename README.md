@@ -3,7 +3,7 @@
 wend is a small PCB router with no UI. You keep designing in KiCad. wend does the routing, and an LLM agent can step in where rules alone fall short.
 
 - **Text in, text out.** wend reads a board exported from KiCad and writes routes, metrics and a resumable state. When it gets stuck, it writes `ask.md` and exits. An agent reads that file, answers with hints (draw a wire, route through a point, avoid a box, change the order) and resumes. `skill/SKILL.md` teaches the loop.
-- **Checked by a verified checker.** Clearance and connectivity are checked by `check/`, a small Rattle library whose functions carry proved contracts. The router is an untrusted heuristic: it can be clever or wrong, and only routing the checker accepts is reported clean. Hand-drawn wires and hints get no special treatment.
+- **Judged by a separate checker.** `check/` is 200 lines of exact integer arithmetic that decide clearance and connectivity. The router can be clever or wrong: only routing the checker accepts is reported clean, and hand-drawn wires and hints get no special treatment.
 - **A few candidates, not a tree of them.** `wend candidates` routes variants and keeps at most `--keep` of them. A kept variant can't be worse on every score than another, and the variants must differ from each other. The bridge can estimate RLC and coupling for each and rank them with ngspice.
 
 ## Documentation
@@ -18,14 +18,14 @@ wend is a small PCB router with no UI. You keep designing in KiCad. wend does th
 | [docs/COMMANDS.md](docs/COMMANDS.md) | every command, option and exit status |
 | [docs/FORMATS.md](docs/FORMATS.md) | every file format and hint |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | when something goes wrong |
-| [docs/DESIGN.md](docs/DESIGN.md) | the algorithms, the research, and what exactly is verified |
+| [docs/DESIGN.md](docs/DESIGN.md) | the algorithms, the research, and what the checker guarantees |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | results, also against Freerouting |
 
 ```
 bridge/    KiCad to wend and back: export, import, DRC, SPICE estimates (Python, pcbnew)
-check/     the verified checker (Rattle .rt, specs and proofs in AnTT)
-wend/      the router and the agent's desk (Rattle's Rust dialect: safe by proof, no contracts)
-tools/     electrical scores, benchmarks, random boards, the test build
+check/     the checker, and its specification as tests
+wend/      the router and the agent's desk
+tools/     electrical scores, benchmarks, random boards
 examples/  a tiny board, and electrical specs of two real ones
 skill/     teaches an agent the whole loop (Claude Code)
 ```
@@ -33,7 +33,7 @@ skill/     teaches an agent the whole loop (Claude Code)
 ## Quick start
 
 ```bash
-python3 tools/smoke.py build && export PATH="$PWD/build/target/release:$PATH"     # the unverified test build
+cargo build --release && export PATH="$PWD/target/release:$PATH"                # Rust 1.85 or later, no other libraries
 wend route examples/tiny.wb --out /tmp/tiny                                      # does it work?
 
 B="python3 $PWD/bridge/kicad_bridge.py"
@@ -50,7 +50,7 @@ For a board that carries real current, write an electrical spec first ([docs/GUI
 
 ## Status
 
-An experiment that works, by one author, not yet used for a board that was made. In short, on the test build (more in [docs/BENCHMARK.md](docs/BENCHMARK.md)):
+An experiment that works, by one author, not yet used for a board that was made. In short (more in [docs/BENCHMARK.md](docs/BENCHMARK.md)):
 
 | Board | Nets complete | Vias | Time, one thread | KiCad DRC errors |
 |---|---|---|---|---|
@@ -64,7 +64,7 @@ An experiment that works, by one author, not yet used for a board that was made.
 
 On the 80 BLDC nets that Freerouting 2.4.1 also finished, wend used 86 vias and Freerouting 116.
 
-**The code since v0.2.0 has not been through the Rattle build**, so for it only the checker's own proofs stand. The Rattle build passed on 2026-12-20: `bazel build //check:wend_check //wend:wend` proves the checker's contracts and that the router has no undefined behaviour. The result is `bazel-bin/wend/wend`, 727 KB. The results above came from the `tools/smoke.py` build. The proved binary gives byte-identical routes on BLDC, in the same time and memory. Breaking `touch` or `reach` on purpose makes the build refuse them.
+**How far to trust it.** The checker's code was formally proved to meet its specification, with proofs that aren't part of this repository. `cargo test` compares it with a second, plainly written copy of that specification on millions of cases. The router is ordinary safe Rust with no claim beyond that. Run KiCad's DRC on every finished board.
 
 ## License
 

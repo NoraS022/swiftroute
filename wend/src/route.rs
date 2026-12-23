@@ -1,7 +1,7 @@
 //! The search: A* on the 3D grid, maze-grown Steiner trees for nets with many pads, and
 //! PathFinder's negotiated congestion (McMurchie and Ebeling, 1995) to settle who gets which cells.
 //! Every cost here is a heuristic. Nothing in this file has to be right for the output to be safe:
-//! `verify.rs` hands the result to the verified checker.
+//! `verify.rs` hands the result to the checker.
 
 use crate::board::{Board, ACROSS, DOWN};
 use crate::grid::{self, Grid, Maps, BLOCK};

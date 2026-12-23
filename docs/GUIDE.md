@@ -68,9 +68,8 @@ Then score again. An edit that cures one check can hurt another.
 
 ## 7. Before you make it
 
-- wend's checker proves clearances and connections of what it sees. KiCad's DRC also sees courtyards, silkscreen, thermal spokes and the final pours, so run it on the imported board.
+- wend's checker decides clearances and connections of what it sees. KiCad's DRC also sees courtyards, silkscreen, thermal spokes and the final pours, so run it on the imported board.
 - The electrical figures compare layouts. They are not a measurement: confirm anything close to a limit.
-- `wend` built with `tools/smoke.py` is unverified. For a board that matters, use the Rattle build.
 
 ## Several boards or agents at once
 

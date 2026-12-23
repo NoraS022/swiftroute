@@ -50,7 +50,7 @@ via GND 12,30 13,30        width VBUS 0.8 box=X0,Y0,X1,Y1        tidy *   (coppe
 - **`--rivals`** takes each group in the file as a plan of its own, all from the same start, says in a line how each did, and applies the best (fewest open nets, then fewest vias). `--threads 4` runs four at a time. **This is the way to search**: write 10 to 30 plans, read which nets blocked them, write the next file. Without it, groups build on one another in order.
 - `--net N --box ... --png F` after an edit gives the picture of the result in the same call.
 
-**Replies.** `ok`. Or `NO` with what is in the way, where, the gap, the gap it needs, and which way to move how far; that line changed nothing. Or `PART`: an `auto` that kept the nets it joined and left the others open. A group reports every bad line, not only the first. The last lines say what is still open. Each new piece passes the verified clearance check before it is saved.
+**Replies.** `ok`. Or `NO` with what is in the way, where, the gap, the gap it needs, and which way to move how far; that line changed nothing. Or `PART`: an `auto` that kept the nets it joined and left the others open. A group reports every bad line, not only the first. The last lines say what is still open. Each new piece passes the checker's clearance test before it is saved.
 
 **Limits worth knowing**
 - `auto` runs on the board's grid. `wire` doesn't, so it fits through gaps that `auto` can't.

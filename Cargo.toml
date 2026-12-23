@@ -1,0 +1,18 @@
+[workspace]
+members = ["check", "wend"]
+resolver = "3"
+
+[workspace.package]
+version = "0.4.0-dev"
+edition = "2024"
+rust-version = "1.85"
+license-file = "LICENSE"
+publish = false
+
+# The checker's verdict rests on ordinary safe Rust: no unsafe code anywhere.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+# A wrong sum must stop the program, not go on with a wrong number. This costs about 15% on BLDC.
+overflow-checks = true

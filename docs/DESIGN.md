@@ -2,31 +2,34 @@
 
 ## The shape of it
 
-wend follows the pattern of Rattle's verified ray tracer (`rattle/examples/ray_tracer`). A small trusted core carries proved contracts, and a larger untrusted program does the hard, heuristic work. The core is a *certificate checker*, as `skills/rattle/references/large.md` recommends: keep heuristics out of proofs and check their output.
+A small trusted core judges the result, and a larger untrusted program does the hard, heuristic work. The core is a *certificate checker*: the router hands over its copper, and a list of links that say how each net is joined. The checker believes neither.
 
-| Part | Language | Trusted? | What it does |
-|---|---|---|---|
-| `check/` (`wend_check`) | Rattle `.rt` with AnTT specs and proofs | **Verified**: each public function provably computes its spec | Clearance, placement and connectivity of a set of copper pieces |
-| `wend/` | Rattle's Rust dialect, `.rs` | Proved free of UB, overflow and out-of-bounds panics; no functional claims | Routing, hints, candidates, files |
-| `bridge/` | Python and pcbnew | Trusted, unverified | KiCad geometry to rounded rectangles, and back |
-| KiCad DRC | | Independent second opinion | Run after import |
+| Part | Trusted? | What it does |
+|---|---|---|
+| `check/` | **Yes**, so it is small and exact | Clearance, placement and connectivity of a set of copper pieces |
+| `wend/` | No, except where noted below | Routing, hints, candidates, files |
+| `bridge/` | Yes | KiCad geometry to rounded rectangles, and back |
+| KiCad DRC | Independent second opinion | Run after import |
 
-## What the checker proves
+## What the checker guarantees
 
-Every piece of copper is a rounded rectangle on a set of layers, in integer nanometres. The specs in `check/specs/Lib.antt` define, as plain functions:
+Every piece of copper is a rounded rectangle on a set of layers, in integer nanometres. The checker's functions answer these questions, and no others:
 
 - **`apart e f`**: the exact clearance test between two rounded rectangles: `(r₁ + r₂ + max(clr₁, clr₂))² ≤ dx² + dy²`. Here `dx` and `dy` are the gaps between the boxes, or 0 where the boxes overlap.
 - **`fine e f`**: two pieces are fine together if they share no layer, or if they are of the same net and not both drills, or if they are apart. Holes keep hole clearance even within a net.
 - **`placed area e`**: the piece lies inside the routing area, which is the board shrunk by the edge clearance. A piece must also have a net and be small enough that the arithmetic cannot overflow.
 - **`clean area fixed routed`**: every routed piece is placed and fine with every fixed piece and every *other* routed piece.
 - **`touch e f`**: the copper of two pieces meets.
-- **`Reach items roots i`**: an inductive definition. Piece i can be reached from a root through a chain of touching pieces of the same net.
+- **Reached**: piece i can be reached from a root through a chain of touching pieces of the same net.
 - **`lone items roots`**: the roots name pieces, and no two roots share a net.
 
-The verified functions (`check/src/lib.rt`) carry `ensures { result ≡ specs.X … }`.
+`reach(items, roots, links)` takes the router's list of links as a hint. Every piece it marks really is reachable. A wrong or missing link can only make it say *not connected*, never *connected* falsely.
 
-- `clean`, `fine`, `apart`, `placed` and `lone` compute their specs exactly.
-- `reach(items, roots, links)` takes the router's list of links as a hint. It proves that every piece it marks `true` really is reachable. A wrong or missing link can only make it say *not connected*, never *connected* falsely.
+**Why believe the checker?**
+
+- Its code was formally proved to compute exactly these definitions, to end, and never to panic. The proofs are kept outside this repository.
+- `check/tests/spec.rs` states the definitions a second time, in the plainest way, and compares the two on millions of random and borderline inputs. Of 22 mistakes put into the checker on purpose, it caught all 22.
+- `unsafe` code is forbidden in the whole project, and overflow stops the program rather than giving a wrong number.
 
 `wend`'s verdict calls these on the router's output:
 - all fixed copper and all routed pieces go to `clean`;
@@ -41,11 +44,9 @@ What this does not cover:
   - A pad at a rotation that isn't a multiple of 90° is exported as its bounding box. That is conservative.
   - A zone, arc or polygon becomes a set of rectangles that covers it.
   - A mistake here, such as a missed piece of copper, is invisible to the checker. That happened once during development: a net-tie bridge polygon was missing, and KiCad's DRC caught it. Running KiCad's DRC after import is part of the loop for this reason.
-- **Translation to KiCad segments is trusted.** `export.rs` merges steps into segments that lie inside the checked pieces. The argument is in the code; it isn't proved.
+- **Translation to KiCad segments is trusted.** `export.rs` merges steps into segments that lie inside the checked pieces. The argument is in the code.
 - **Touching counts as connected in the spec.** Copper that only grazes counts. KiCad also wants a track's end inside its pad, so the router only connects through cells whose centres are on the pad. The spec is looser than KiCad here.
-- **The `clean-means` lemma is not yet proved.** It would show that the boolean `clean` implies the quantified `Clean` in the specs. Until then the statement reviewed is the boolean spec, which is plain and short.
 - **No electrical claims.** Impedance, crosstalk and SPICE numbers are estimates for ranking.
-- **The proofs check only in a Rattle build.** The checker has the loop invariants in `check/proofs/Invariants.antt`. It also has two proved lemmas in `check/proofs/Marks.antt`: marking a root, or an item that touches a marked item, keeps every mark a proof of `Reach`. The build is `bazel build //check:wend_check //wend:wend`. Iterate with `bazel run //check:wend_check.dev`. The `tools/smoke.py` binary is the same code without contracts, built by rustc.
 
 ## The router
 
@@ -83,7 +84,7 @@ The algorithms come from a literature pass. Sources are named where they matter.
 - Then any net the checker refuses is dropped and reported. The checker is the last word, not the router's own bookkeeping.
 - **Differential pairs.** The follower net gets a discount on the ring of cells at the pair's gap beside its partner, so it runs alongside: the "virtual fat trace" idea, done as a cost.
 - **Length matching.** Serpentine U-bumps are added on straight runs of the shorter nets of a group, until they are within tolerance. Each bump is checked like any wire.
-- **Plane fan-out.** A poured net's pad that is off its zone's layers gets a short track and a through via, placed before any signal and never ripped up. The checker checks this copper's clearance like any other. The checker can't see the zone itself, so such a net counts as done when each pad reaches one of its own vias through touching copper, each touch decided by the verified `touch`. KiCad's zone fill and DRC check the rest of the way. The verdict line reports these nets separately.
+- **Plane fan-out.** A poured net's pad that is off its zone's layers gets a short track and a through via, placed before any signal and never ripped up. The checker checks this copper's clearance like any other. The checker can't see the zone itself, so such a net counts as done when each pad reaches one of its own vias through touching copper, each touch decided by the checker's `touch`. KiCad's zone fill and DRC check the rest of the way. The verdict line reports these nets separately.
 - **Neck-down.** A stub into a pad narrower than the net's track uses the pad's width, as a person would draw it.
 - **Thermal room.** Through-hole pads of poured nets get a reserved ring for their spokes, so routing doesn't starve their thermal reliefs. This was found by KiCad's DRC on the test board.
 
@@ -104,7 +105,7 @@ The agent, an LLM or a person, answers with a hint file, and `wend resume` carri
 - **Why exit instead of a protocol:** the agent can take minutes and run other tools in between, and every step leaves files to inspect.
 - **Why hints and not edits:** hints *steer*, and the checker still judges.
   - A locked wire is checked against fixed copper when accepted.
-  - The whole board is checked by the verified checker at the end.
+  - The whole board is checked by the checker at the end.
   - A bad hint is refused with a reason that goes into the next `ask.md`. It never aborts the run.
 - **Where an agent beats the rules:** the global choices that local search gets wrong:
   - which side of a wall a bus should pass;

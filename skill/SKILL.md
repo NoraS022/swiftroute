@@ -1,6 +1,6 @@
 ---
 name: wend
-description: Route a KiCad PCB with wend, a small verified grid router with no UI, and collaborate with it. When it pauses, read its ask.md, draw or steer the hard nets with hints, and resume. Can also produce a few diverse routing candidates and rank them by SPICE estimates. Use when the user wants a KiCad board routed (or partly routed), mentions wend, routing candidates, or wants an agent to help a router through a congested area.
+description: Route a KiCad PCB with wend, a small grid router with a separate checker with no UI, and collaborate with it. When it pauses, read its ask.md, draw or steer the hard nets with hints, and resume. Can also produce a few diverse routing candidates and rank them by SPICE estimates. Use when the user wants a KiCad board routed (or partly routed), mentions wend, routing candidates, or wants an agent to help a router through a congested area.
 ---
 
 # Routing with wend
@@ -17,7 +17,7 @@ KiCad board ──export──► board.wb ──wend route──► routes ─�
                                      you (the agent)
 ```
 
-Paths: `W=~/wend` (the project), `B=$W/bridge/kicad_bridge.py`. `wend` is `bazel run //wend:wend --` when built with Rattle, or a binary on PATH.
+Paths: `W=~/wend` (the project), `B=$W/bridge/kicad_bridge.py`. `wend` is `$W/target/release/wend`; build it with `cargo build --release` in `$W` if it isn't there (4 seconds).
 
 **Never write to the user's board.** Copy the `.kicad_pcb` and its `.kicad_pro` into a work directory, which must hold the `.kicad_pro` because net classes live there. Import into a new file. Tell the user where it is and let them decide whether to merge it.
 
@@ -53,13 +53,13 @@ echo $?
 
 | Exit | Meaning | Next |
 |---|---|---|
-| 0 | Every net routed, and the verified checker accepts it | Import |
+| 0 | Every net routed, and the checker accepts it | Import |
 | 3 | Paused | Read `work/r1/ask.md`, write hints, resume |
 | 4 | Finished with some nets unrouted. The rest is clean | Import, or resume with hints |
 | 2 | The checker refused the routing (a bug in wend: report it) | Read `report.txt` |
 | 1 | Error (bad file, bad option) | Read the message |
 
-Every run writes `state.ws`, `routes.wr`, `metrics.txt` and `report.txt`. **A route is reported clean only if the verified checker accepts it.** The checker proves clearance between every pair of copper pieces, keepouts and the board edge, drill spacing, and the connectivity of every routed net. That holds whatever the router or your hints did.
+Every run writes `state.ws`, `routes.wr`, `metrics.txt` and `report.txt`. **A route is reported clean only if the checker accepts it.** The checker decides clearance between every pair of copper pieces, keepouts and the board edge, drill spacing, and the connectivity of every routed net. That holds whatever the router or your hints did.
 
 If clashes remain when negotiation ends, wend gives up single wires rather than whole nets. A net it cut appears in `report.txt` as `net NAME partial K of M pads joined`. Its kept copper is clean and stays on the board; only the missing pads need a hint, another run or hand routing. After legalisation wend repairs what it can through free room, and by ripping up and refitting a few low-priority nets; `report.txt` lists these as `repaired NAME` and `rerouted NAME through …`. Then it trims vias: each complete net is routed again alone with vias 4× dearer and kept if it needs fewer (`trimmed N vias …`; `--set via_trim=0` turns this off). Last come group moves, where a net and up to 3 neighbours shift together to save vias (`shook N vias down to M …`; `--set shake=0` turns them off). The line `negotiated N iterations; …` says how far negotiation got. On a dense board the default run takes minutes; `--set iters=40 --set pres_growth=150 --set stall=8` gives the older, faster and weaker run. The `time …` lines at the end of `report.txt` show where the time went. `--tries 4` routes four seeds on four threads and keeps the best: about 1–2 more nets on a congested board, for 4× the memory.
 

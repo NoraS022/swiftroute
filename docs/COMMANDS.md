@@ -110,4 +110,3 @@ spice-eval CAND_DIR... --board BOARD.kicad_pcb --map OUT.wb.json [--top N]
 | `tools/randboard.py KIND SEED DIR` | makes a random `motor`, `sensor` or `power` board with its spec | yes |
 | `tools/measure.py OUT.json -- CMD...` | time, cores and memory of any command | no |
 | `tools/elec_test.py` | checks the electrical formulas against hand calculations | no |
-| `tools/smoke.py DIR` | the test build | no |

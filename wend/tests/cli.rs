@@ -1,0 +1,63 @@
+//! The program from outside: it routes the example board, its own check agrees, and copper that
+//! breaks a clearance is refused.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn wend(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_wend")).current_dir(dir).args(args).output().unwrap()
+}
+
+fn text(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
+}
+
+/// A fresh folder with the example board, routed into `r/`.
+fn routed(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/tiny.wb"), dir.join("tiny.wb")).unwrap();
+    let o = wend(&dir, &["route", "tiny.wb", "--out", "r"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("clearance clean connected 4 of 4 roots ok"), "{}", text(&o));
+    dir
+}
+
+#[test]
+fn routes_the_example_and_checks_it() {
+    let dir = routed("route");
+    assert_eq!(wend(&dir, &["check", "r/state.ws"]).status.code(), Some(0));
+    let o = wend(&dir, &["verify", "tiny.wb", "r/routes.wr"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+}
+
+#[test]
+fn routes_the_same_way_every_time() {
+    let (a, b) = (routed("same1"), routed("same2"));
+    assert_eq!(std::fs::read(a.join("r/routes.wr")).unwrap(), std::fs::read(b.join("r/routes.wr")).unwrap());
+}
+
+#[test]
+fn refuses_a_track_across_other_nets() {
+    let dir = routed("refuse");
+    let before = std::fs::read(dir.join("r/routes.wr")).unwrap();
+    std::fs::write(dir.join("edits.txt"), "wire SIG 105,51 F 105,56\n").unwrap();
+    let o = wend(&dir, &["edit", "tiny.wb", "r/routes.wr", "edits.txt"]);
+    assert_eq!(o.status.code(), Some(4), "{}", text(&o));
+    assert!(text(&o).contains("NO"), "{}", text(&o));
+    assert_eq!(std::fs::read(dir.join("r/routes.wr")).unwrap(), before, "a refused edit must change nothing");
+}
+
+#[test]
+fn a_broken_clearance_is_not_clean() {
+    let dir = routed("broken");
+    // The same copper on a board that asks for more clearance than it has.
+    let board = std::fs::read_to_string(dir.join("tiny.wb")).unwrap();
+    let strict = board.replace("class USB width 200000 clearance 150000", "class USB width 200000 clearance 900000");
+    assert_ne!(board, strict);
+    std::fs::write(dir.join("strict.wb"), strict).unwrap();
+    let o = wend(&dir, &["verify", "strict.wb", "r/routes.wr"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("NOT CLEAN"), "{}", text(&o));
+}

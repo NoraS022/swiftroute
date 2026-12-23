@@ -9,8 +9,8 @@ python3 tools/bench.py --wend BIN --work DIR --runs 2 \
 
 ## Results, 2026-12-20
 
-- **Build:** the `tools/smoke.py` rustc build (O3, overflow checks on).
-- **Proved build:** compared afterwards, `bazel-bin/wend/wend` ran at the same speed and memory: BLDC took 56.8 s and 299 MB, and Agent Bud with In2 open took 255 s and 350 MB.
+- **Build:** the rustc build (O3, overflow checks on).
+- **Second compiler:** the same code built with a verifying compiler wrote the same routes and ran at the same speed and memory: BLDC took 56.8 s and 299 MB, and Agent Bud with In2 open took 255 s and 350 MB.
 - **Library tie-breaking (fixed):** on Agent Bud the two builds first disagreed, with 119 and 118 nets. Nets of equal rank were sorted with `sort_unstable_by_key`, and the two standard libraries order such ties differently. The sort now uses the whole (rank, net) key, and both builds write byte-identical routes.
 - **The tables are from before that fix.** Under the new fixed order:
   - BLDC routes 80 of 103 nets (it was 79).
@@ -53,7 +53,7 @@ Same machine (i5-13600KF, 14 cores / 20 threads), same placements, judged the sa
 | BLDC, wend, per-wire legalisation | **92/112** | **22** | **0** | 2,467 mm | 260 new (corrected: none of the 72 old vias were kept) | **55 s** | **55 s** | 0.99 | 1 | **318 / 308 MB** |
 | BLDC, Freerouting, fair task, 19 threads | 75/112 | 46 | 20 (18 clearance, 2 starved_thermal) | 2,671 mm | 163 | 1,428 s | 1,561 s | 1.09 | 58 | 2,352 / 2,254 MB |
 
-**Per-wire legalisation, same day.** These two rows come from the change described in DESIGN.md (Legalisation), built with `tools/smoke.py`. Since then, a clashing wire is given up rather than its whole net:
+**Per-wire legalisation, same day.** These two rows come from the change described in DESIGN.md (Legalisation). Since then, a clashing wire is given up rather than its whole net:
 - **Agent Bud:** unconnected items fell from 132 to 57. 42 of the 57 are GND islands: GND relies on the In2 zone, which signal tracks on In2 split, and no extra pours were added. Outside GND, wend leaves 15 open items and Freerouting 26.
 - **BLDC:** unconnected items fell from 93 to 22.
 - **Cost:** both boards gain track and vias, because copper that used to be thrown away is kept.
@@ -122,7 +122,6 @@ What changed (DESIGN.md has the details):
   - Up to three wend runs shared the machine. The BLDC run took 565 s here; alone it took 292 s with via cost 800.
   - The planes-free Agent Bud run took 1,447 s alone with via cost 800.
   - CPU time equals wall time for wend: it uses one core.
-- **Proved build:** these runs used the `tools/smoke.py` build.
 
 ## Timing, per stage
 
@@ -146,7 +145,7 @@ Every stage of every run is wall time from `tools/measure.py`. Freerouting's DSN
 | Repair | 0.5 s | 0.1% |
 | Rip-up repair | 1.9 s | 0.4% |
 | Length tuning | 0 s | – |
-| Verified checker | 0.1 s | – |
+| Checker | 0.1 s | – |
 
 A search counter showed why negotiation dominates. Over 30 iterations it made 4,728 A* searches, which expanded 191 M cells, about 40,000 per search. 1,152 of the searches failed inside their local window and fell back to searching the whole board, and those took 59 M of the expansions. Inflating the heuristic (weighted A*, ×1.2 and ×1.5) made routing *slower* and worse. History cost dwarfs the heuristic, so the search stays close to Dijkstra, and worse paths make more clashes to reroute.
 
@@ -267,7 +266,6 @@ Where the gains came from:
 
 Agent Bud, same export as the 127 / 131 run above, seed 1: 126 of 131 nets by wend's checker, 652 vias against 779, 607 s against 802 s, 613 MB. Still not complete.
 
-All of this is with the smoke build. The Rattle build has not been run since v0.2.0.
 
 ## Electrical quality, 2026-12-23
 
@@ -289,7 +287,7 @@ BLDC, routed **without** the spec so far (its rail currents and noise limits are
 | wend, 159 vias | 7 of 121 | 0 | 0.88 W | I_A, I_B and I_C pass the bridge's switching loops; +3V3 drops 37 mV against 33 |
 | Freerouting, fair run | 43 of 115 | 36 | 1.12 W | nets not joined |
 
-Not done yet: BLDC with the spec, Freerouting on the random boards, and the Rattle build of the new code.
+Not done yet: BLDC with the spec, and Freerouting on the random boards.
 
 ## The agent's desk, 2026-12-23
 

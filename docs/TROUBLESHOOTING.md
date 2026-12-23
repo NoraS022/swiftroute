@@ -6,7 +6,6 @@
 |---|---|
 | `No module named 'pcbnew'` | This Python isn't KiCad's. On most Linux distributions the system `python3` has the module once KiCad is installed. With Flatpak or AppImage, use the Python inside it. |
 | Every net gets 0.2 mm tracks, or the wrong rules | The `.kicad_pro` wasn't beside the `.kicad_pcb`. Net classes are in it. Copy both, with the same name. |
-| `bazel` can't find `rattle` | The verified build looks for `../rattle/rattle`. Change the path in `MODULE.bazel`. |
 
 ## Routing
 
