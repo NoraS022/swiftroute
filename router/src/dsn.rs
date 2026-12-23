@@ -7,6 +7,7 @@
 //! DSN has y up; SwiftRoute has y down. Geometry is worked out in nm as f64 and rounded outwards for
 //! copper that must be kept clear of, inwards for copper that a track may land on.
 
+use crate::extra::{self, Extra};
 use crate::text;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -513,9 +514,12 @@ struct Pin {
     at: P,
     through: bool,
     across: f64,
+    stack: String,
 }
 
 struct Plane {
+    /// Asked for in the extra file: it is poured after the routing.
+    later: bool,
     net: usize,
     layer: usize,
     outlines: Vec<Vec<P>>,
@@ -558,7 +562,11 @@ pub struct Options {
     pub keep: String,
     pub pitch: Option<u64>,
     pub edge: Option<u64>,
-    pub hole_clearance: u64,
+    pub hole_clearance: Option<u64>,
+    /// The file with what DSN can't say (extra.rs).
+    pub extra: Option<String>,
+    /// Write the empty form for that file here, and no board.
+    pub form: Option<String>,
     pub route_planes: bool,
     pub plane_only: Vec<String>,
     pub trust_planes: bool,
@@ -572,7 +580,9 @@ impl Options {
             keep: String::from("pours"),
             pitch: None,
             edge: None,
-            hole_clearance: 250_000,
+            hole_clearance: None,
+            extra: None,
+            form: None,
             route_planes: false,
             plane_only: Vec::new(),
             trust_planes: false,
@@ -593,7 +603,8 @@ impl Options {
             "--keep" => self.keep = one_of(&["pours", "all", "none"])?,
             "--pitch" => self.pitch = Some(length()?),
             "--edge" => self.edge = Some(length()?),
-            "--hole-clearance" => self.hole_clearance = length()?,
+            "--hole-clearance" => self.hole_clearance = Some(length()?),
+            "--extra" => self.extra = Some(value()?),
             "--plane-only" => self.plane_only.push(value()?),
             "--trust-zones" => self.trust_planes = one_of(&["all", "planes"])? == "planes",
             "--thermal" => self.thermal = one_of(&["pth", "none"])? == "pth",
@@ -910,6 +921,55 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
         class_of[*id] = classes.len();
         classes.push(r);
     }
+    // Two names that differ only in blanks must stay two nets.
+    let mut taken: HashMap<String, usize> = HashMap::new();
+    let shown: Vec<String> = net_names.iter().enumerate().map(|(k, n)| {
+        let t = safe(n);
+        if taken.insert(t.clone(), k).is_some() { format!("{}~{}", t, k + 1) } else { t }
+    }).collect();
+
+    // ---- What the file beside this one says
+    let mut extra = match &o.extra {
+        Some(p) => {
+            let spelled: Vec<Vec<String>> = net_names.iter().zip(&shown).map(|(a, b)| vec![b.clone(), a.clone()]).collect();
+            Some(Extra::read(p, &spelled, &names)?)
+        }
+        None => None,
+    };
+    let mut priority: HashMap<usize, u32> = HashMap::new();
+    let mut gaps: HashMap<usize, u64> = HashMap::new();
+    if let Some(x) = &extra {
+        for id in 1..=net_names.len() {
+            let (width, clearance, first) = x.rules(id);
+            let gap = x.pairs.iter().find(|p| p.nets.0 == id || p.nets.1 == id).and_then(|p| p.gap);
+            if width.is_none() && clearance.is_none() && first.is_none() && gap.is_none() {
+                continue;
+            }
+            let mut r = classes[class_of[id]].clone();
+            r.name = format!("{}:{}", r.name, net_names[id - 1]);
+            if let Some(w) = width {
+                (r.width, r.layer_width) = (w as f64, Vec::new());
+            }
+            if let Some(c) = clearance {
+                if (c as f64) < r.clearance {
+                    notes.push(format!("{}: the design asks for {} mm of clearance, more than the extra file; the larger counts", shown[id - 1], text::mm(r.clearance as i64)));
+                }
+                r.clearance = r.clearance.max(c as f64);
+            }
+            class_of[id] = classes.len();
+            first.map(|p| priority.insert(classes.len(), p));
+            gap.map(|g| gaps.insert(classes.len(), g));
+            classes.push(r);
+        }
+        for (name, s) in stacks.iter_mut() {
+            if let Some(d) = x.hole("via_holes_mm", &[name])? {
+                if d >= s.across && s.across > 0.0 {
+                    return Err(format!("{}: board.via_holes_mm: a hole of {} mm doesn't fit in `{}`", x.path, d / 1e6, name));
+                }
+                s.drill = Some(d);
+            }
+        }
+    }
     let whole = |s: &Stack| s.shapes.iter().fold(0, |a, x| a | x.0) == every;
     let mut vias: Vec<(String, u64, u64)> = Vec::new();
     let mut class_via = Vec::new();
@@ -1047,7 +1107,9 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
                 };
                 let shapes: Vec<(u32, Shape)> = stack.shapes.iter().map(|(b, s)| (if back && !stack.absolute { flip(*b) } else { *b }, s.map(&put))).collect();
                 let all = shapes.iter().fold(0, |a, s| a | s.0);
-                pins.push(Pin { name: format!("{}.{}", part, f[1]), net: id, shapes, at: set(at), through: nl > 1 && all == every, across: stack.across });
+                // KiCad numbers a part's pads of one name: 5, 5@1, 5@2. They are one pin.
+                let pin_name = f[1].rsplit_once('@').filter(|x| !x.0.is_empty() && !x.1.is_empty() && x.1.bytes().all(|c| c.is_ascii_digit())).map_or(f[1], |x| x.0);
+                pins.push(Pin { name: format!("{}.{}", part, pin_name), net: id, shapes, at: set(at), through: nl > 1 && all == every, across: stack.across, stack: String::from(ps) });
             }
         }
     }
@@ -1073,7 +1135,7 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
                 v.extend(windows.clone());
                 let v: Vec<Vec<P>> = v.iter().map(|o| o.iter().map(|p| local(*p)).collect()).collect();
                 for k in (0..nl).filter(|k| bits(&l) & 1 << k != 0) {
-                    planes.push(Plane { net: id, layer: k, outlines: v.clone() });
+                    planes.push(Plane { later: false, net: id, layer: k, outlines: v.clone() });
                 }
             }
         }
@@ -1082,7 +1144,15 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
     for (k, nets) in &power {
         for id in nets.iter().filter_map(|n| net_ids.get(n)) {
             if !planes.iter().any(|p| p.net == *id && p.layer == *k) {
-                planes.push(Plane { net: *id, layer: *k, outlines: sheet.clone() });
+                planes.push(Plane { later: false, net: *id, layer: *k, outlines: sheet.clone() });
+            }
+        }
+    }
+    if let Some(x) = &extra {
+        for id in 1..=net_names.len() {
+            for l in x.pours(id) {
+                let k = names.iter().position(|n| *n == l).unwrap_or(0);
+                planes.push(Plane { later: true, net: id, layer: k, outlines: sheet.clone() });
             }
         }
     }
@@ -1100,6 +1170,40 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
     let mut zones = vec![0u32; net_names.len() + 1];
     for p in planes.iter().filter(|p| covers(p) && (!o.trust_planes || inner.contains(&p.layer))) {
         zones[p.net] |= 1 << p.layer;
+    }
+
+    if let Some(form) = &o.form {
+        let ground = net_ids.iter().find(|n| n.0.eq_ignore_ascii_case("GND")).map(|n| *n.1).or_else(|| {
+            (1..=net_names.len()).filter(|n| zones[*n] != 0).max_by_key(|n| pins.iter().filter(|p| p.net == *n).count())
+        });
+        let mut drilled: Vec<(String, f64)> = pins.iter().filter(|p| p.through).map(|p| (p.stack.clone(), p.across / 1e6)).collect();
+        drilled.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        drilled.dedup();
+        // Endings that are pairs more often than not; good enough for a question, not for a rule.
+        let mut also = Vec::new();
+        for (p, q) in [("DP", "DM"), ("CANH", "CANL"), ("CAN_H", "CAN_L"), ("D+", "D-")] {
+            for (k, n) in net_names.iter().enumerate() {
+                if let Some(m) = n.strip_suffix(p).and_then(|s| net_names.iter().position(|x| x.strip_suffix(q) == Some(s))) {
+                    also.push((k, m));
+                }
+            }
+        }
+        also.retain(|x| !pairs(&net_names).contains(x));
+        let facts = extra::Facts {
+            board: String::from(from.rsplit('/').next().unwrap_or(from)),
+            layers: names.clone(),
+            nets: (1..=net_names.len()).filter(|n| Some(*n) != ground).map(|n| {
+                let mut p: Vec<String> = pins.iter().filter(|p| p.net == n).map(|p| safe(&p.name)).collect();
+                p.dedup();
+                (shown[n - 1].clone(), p, planes.iter().any(|p| p.net == n))
+            }).collect(),
+            ground: ground.map(|g| shown[g - 1].clone()),
+            pads: drilled,
+            vias: vias.iter().map(|v| (v.0.clone(), v.1 as f64 / 1e6, v.2 as f64 / 1e6)).collect(),
+            pairs: pairs(&net_names).into_iter().chain(also).collect::<Vec<_>>().iter().map(|p| (shown[p.0].clone(), shown[p.1].clone())).collect(),
+        };
+        text::write(form, &extra::form(&facts))?;
+        return Ok(format!("wrote {}: a form for what `{}` can't say. docs/EXTRA.md explains how to fill it in; then\n  swiftroute import {} --extra {}\n", form, from, from, form));
     }
 
     // ---- Copper that is there already
@@ -1266,12 +1370,45 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
     }
 
     // ---- Write the board
-    let edge = match o.edge {
+    let edge_given = o.edge.or(extra.as_ref().and_then(|x| x.edge()));
+    let edge = match edge_given {
         Some(e) => e as i64,
         // What board houses ask for beside a milled edge, or the clearance if that is more.
         None => base.clearance.max(300_000.0) as i64,
     };
     let edge = (edge + step - 1) / step * step;
+    let holes_given = o.hole_clearance.or(extra.as_ref().and_then(|x| x.hole_clearance()));
+    let hole_clearance = holes_given.unwrap_or(250_000);
+
+    // ---- What the circuit needs, as widths, prices and levels of noise
+    let mut needs = None;
+    if let Some(x) = &mut extra {
+        let mut by_net: Vec<Vec<extra::Pad>> = (0..=net_names.len()).map(|_| Vec::new()).collect();
+        for p in &pins {
+            by_net[p.net].push(extra::Pad { name: safe(&p.name), at: (p.at.0 / 1e6, p.at.1 / 1e6), small: p.across / 1e6 });
+        }
+        let mut under: Vec<usize> = planes.iter().filter(|p| p.net == x.ground && covers(p)).map(|p| p.layer).collect();
+        under.sort();
+        under.dedup();
+        let n = x.needs(&by_net, &under, &shown, &names);
+        for id in (1..=net_names.len()).filter(|id| !poured[*id] && x.rules(*id).0.is_none()) {
+            let c = class_of[id];
+            if n.nets[id].start as f64 > classes[c].width {
+                let mut r = classes[c].clone();
+                r.name = format!("{}:{}", r.name.split(':').next().unwrap_or(""), net_names[id - 1]);
+                r.width = n.nets[id].start as f64;
+                r.layer_width.retain(|w| w.1 > r.width);
+                priority.get(&c).copied().map(|p| priority.insert(classes.len(), p));
+                gaps.get(&c).copied().map(|g| gaps.insert(classes.len(), g));
+                class_of[id] = classes.len();
+                class_via.push(class_via[c].clone());
+                classes.push(r);
+            }
+        }
+        used = vec![false; classes.len()];
+        (1..=net_names.len()).for_each(|n| used[class_of[n]] = true);
+        needs = Some(n);
+    }
     let least = |f: &dyn Fn(&Rules) -> f64| classes.iter().enumerate().filter(|(k, _)| used[*k]).map(|(_, c)| f(c)).fold(f64::MAX, f64::min) as i64;
     let mut marks = Vec::new();
     for p in pins.iter().filter(|p| p.net != 0) {
@@ -1291,7 +1428,7 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
     let _ = writeln!(s, "# from {}", safe(file));
     let _ = writeln!(s, "origin {} {}", ox as i64, oy as i64);
     let _ = writeln!(s, "area {} {} {} {}", edge, edge, wide as i64 - edge, high as i64 - edge);
-    let _ = writeln!(s, "pitch {}\ngrid {} {}\nhole_clearance {}", pitch, gx, gy, o.hole_clearance);
+    let _ = writeln!(s, "pitch {}\ngrid {} {}\nhole_clearance {}", pitch, gx, gy, hole_clearance);
     let layer_names: Vec<String> = names.iter().map(|n| safe(n)).collect();
     for k in 0..nl {
         let _ = writeln!(s, "layer {} {}{}", layer_names[k], dirs[k], if plane_layers.contains(&k) { " plane" } else { "" });
@@ -1302,6 +1439,12 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
         for (l, x) in &c.layer_width {
             let _ = write!(s, " layer_width {} {}", l, even(*x));
         }
+        if let Some(g) = gaps.get(&k) {
+            let _ = write!(s, " gap {}", g);
+        }
+        if let Some(p) = priority.get(&k) {
+            let _ = write!(s, " priority {}", p);
+        }
         if !c.only_layers.is_empty() {
             for l in (0..nl).filter(|l| !c.only_layers.contains(&names[*l])) {
                 let _ = write!(s, " layer_cost {} 2000", l);
@@ -1309,12 +1452,6 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
         }
         s.push('\n');
     }
-    // Two names that differ only in blanks must stay two nets.
-    let mut taken: HashMap<String, usize> = HashMap::new();
-    let shown: Vec<String> = net_names.iter().enumerate().map(|(k, n)| {
-        let t = safe(n);
-        if taken.insert(t.clone(), k).is_some() { format!("{}~{}", t, k + 1) } else { t }
-    }).collect();
     for n in 1..=net_names.len() {
         let c = class_of[n];
         let _ = writeln!(s, "net {} {} {}~{}{}", n, shown[n - 1], safe(&classes[c].name), c, if poured[n] { " pour" } else { "" });
@@ -1324,8 +1461,40 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
             let _ = writeln!(s, "zone {} {}", shown[n - 1], layer_names[k]);
         }
     }
+    // Every plane that covers most of the board, for tools/elec.py.
+    let mut wide_planes: Vec<(usize, usize)> = planes.iter().filter(|p| covers(p)).map(|p| (p.net, p.layer)).collect();
+    wide_planes.sort();
+    wide_planes.dedup();
+    for (n, k) in wide_planes {
+        let _ = writeln!(s, "fill {} {}", shown[n - 1], layer_names[k]);
+    }
+    if let (Some(x), Some(n)) = (&extra, &needs) {
+        let row = |v: &[f64]| v.iter().map(|x| (x * 1e6).round().to_string()).collect::<Vec<_>>().join(" ");
+        let list = |v: &[u64]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" ");
+        let _ = writeln!(s, "copper {}", row(&x.copper));
+        if nl > 1 {
+            let _ = writeln!(s, "gaps {}", row(&x.gaps));
+        }
+        let _ = writeln!(s, "height {}", list(&n.height));
+        for (a, b, d) in &n.near {
+            let _ = writeln!(s, "near {} {} {}", a, b, d);
+        }
+        for (id, e) in n.nets.iter().enumerate().skip(1) {
+            if let Some((short, loud, soft, vias)) = e.elec {
+                let _ = writeln!(s, "elec {} {} {} {} {}", shown[id - 1], short, loud, soft, vias);
+            }
+            for (word, v) in [("want", &e.want), ("price", &e.price)] {
+                if !v.is_empty() && !poured[id] {
+                    let _ = writeln!(s, "{} {} {}", word, shown[id - 1], list(v));
+                }
+            }
+        }
+        for m in &x.matches {
+            let _ = writeln!(s, "group {} {} {}{}", safe(&m.name), m.length, m.tolerance, m.nets.iter().map(|n| format!(" {}", shown[*n - 1])).collect::<String>());
+        }
+    }
     let mut paired = vec![false; net_names.len() + 1];
-    let mut named: Vec<(usize, usize)> = Vec::new();
+    let mut named: Vec<(usize, usize)> = extra.as_ref().map(|x| x.pairs.iter().filter(|p| p.gap.is_some()).map(|p| (p.nets.0 - 1, p.nets.1 - 1)).collect()).unwrap_or_default();
     for p in net.all("pair") {
         for ns in p.all("nets") {
             if let (Some(a), Some(b)) = (ns.at(1).and_then(|a| net_ids.get(a)), ns.at(2).and_then(|b| net_ids.get(b))) {
@@ -1343,6 +1512,7 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
     let line = |s: &mut String, what: &str, i: &Item, end: &str| {
         let _ = writeln!(s, "{} {} {} {} {} {} {} {} {}{}", what, i.net, i.layers, i.x, i.y, i.hw, i.hh, i.r, i.clr, end);
     };
+    let mut unsized_holes = 0;
     for (k, p) in pins.iter().enumerate() {
         let root = find(&mut lead, k) + 1;
         let more = format!(" {}", root);
@@ -1355,7 +1525,12 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
         }
         // The file doesn't say how large a pad's hole is. No hole is wider than its pad.
         if p.through && p.at.0 >= 0.0 && p.at.1 >= 0.0 {
-            let _ = writeln!(s, "hole {} {} {}", p.at.0.round() as u64, p.at.1.round() as u64, (p.across / 2.0).ceil() as u64);
+            let given = match &extra {
+                Some(x) => x.hole("pad_holes_mm", &[&p.stack, &safe(&p.name), &p.name])?,
+                None => None,
+            };
+            unsized_holes += given.is_none() as usize;
+            let _ = writeln!(s, "hole {} {} {}", p.at.0.round() as u64, p.at.1.round() as u64, (given.unwrap_or(p.across) / 2.0).ceil() as u64);
         }
         // Room for the spokes that join a drilled pad to its pour.
         if o.thermal && p.through && poured[p.net] {
@@ -1377,29 +1552,57 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
         }
         back.extend(c.back.iter().cloned());
     }
+    // The boxes that a plane fills: the fill leaves room around other nets' pads, and so do these.
+    let filled = |p: &Plane| -> Vec<Item> {
+        let room = 500_000.0;
+        let others: Vec<(f64, f64, f64, f64)> = pins.iter().filter(|q| q.net != p.net).flat_map(|q| &q.shapes).filter(|q| q.0 & 1 << p.layer != 0).map(|q| q.1.bounds()).collect();
+        let mut out = Vec::new();
+        for r in rows(&p.outlines, 100_000.0).0 {
+            let n = ((r.y1 - r.y0) / 100_000.0).ceil().max(1.0);
+            for k in 0..n as usize {
+                let (ya, yb) = (r.y0 + (r.y1 - r.y0) * k as f64 / n, r.y0 + (r.y1 - r.y0) * (k + 1) as f64 / n);
+                let mut spans = vec![(r.x0, r.x1)];
+                for q in others.iter().filter(|q| q.1 - room < yb && q.3 + room > ya) {
+                    spans = spans.iter().flat_map(|s| [(s.0, s.1.min(q.0 - room)), (s.0.max(q.2 + room), s.1)]).filter(|s| s.1 - s.0 > 1_000.0).collect();
+                }
+                out.extend(spans.iter().filter_map(|(xa, xb)| piece(&Block { x0: *xa, y0: ya, x1: *xb, y1: yb, r: 0.0 }, true, 0, 0, 0)));
+            }
+        }
+        out
+    };
     // Pours that a track must not cut in two. The poured net with the most plane, ground as a
-    // rule, is meant to flow around tracks.
+    // rule, is meant to flow around tracks, and so is a pour that comes after the routing.
     if o.guard {
         let size = |n: usize| planes.iter().filter(|p| p.net == n).map(|p| p.outlines.iter().map(|x| area_of(x)).fold(0.0, f64::max)).sum::<f64>();
         let ground = (1..=net_names.len()).filter(|n| poured[*n]).max_by(|a, b| size(*a).total_cmp(&size(*b))).unwrap_or(0);
-        for p in planes.iter().filter(|p| poured[p.net] && p.net != ground && !plane_layers.contains(&p.layer)) {
-            // The fill leaves room around other nets' pads; so does the guard.
-            let room = 500_000.0;
-            let others: Vec<(f64, f64, f64, f64)> = pins.iter().filter(|q| q.net != p.net).flat_map(|q| &q.shapes).filter(|q| q.0 & 1 << p.layer != 0).map(|q| q.1.bounds()).collect();
-            let (rows, _) = rows(&p.outlines, 100_000.0);
-            for r in rows {
-                let n = ((r.y1 - r.y0) / 100_000.0).ceil().max(1.0);
-                for k in 0..n as usize {
-                    let (ya, yb) = (r.y0 + (r.y1 - r.y0) * k as f64 / n, r.y0 + (r.y1 - r.y0) * (k + 1) as f64 / n);
-                    let mut spans = vec![(r.x0, r.x1)];
-                    for q in others.iter().filter(|q| q.1 - room < yb && q.3 + room > ya) {
-                        spans = spans.iter().flat_map(|s| [(s.0, s.1.min(q.0 - room)), (s.0.max(q.2 + room), s.1)]).filter(|s| s.1 - s.0 > 1_000.0).collect();
-                    }
-                    for (xa, xb) in spans {
-                        if let Some(i) = piece(&Block { x0: xa, y0: ya, x1: xb, y1: yb, r: 0.0 }, true, 0, 0, 0) {
-                            let _ = writeln!(s, "guard {} {} {} {} {} {}", 1u32 << p.layer, i.x, i.y, i.hw, i.hh, p.net);
-                        }
-                    }
+        for p in planes.iter().filter(|p| poured[p.net] && p.net != ground && !p.later && !plane_layers.contains(&p.layer)) {
+            for i in filled(p) {
+                let _ = writeln!(s, "guard {} {} {} {} {} {}", 1u32 << p.layer, i.x, i.y, i.hw, i.hh, p.net);
+            }
+        }
+    }
+    // Copper that stays put makes and minds noise too: pads, pours, and above all the loop that
+    // carries a switching stage's fast current.
+    if let (Some(x), Some(n)) = (&extra, &needs) {
+        for p in pins.iter().filter(|p| p.net != 0) {
+            let bits = p.shapes.iter().fold(0, |a, q| a | q.0) & every;
+            let (_, loud, soft, _) = n.nets[p.net].elec.unwrap_or_default();
+            if let Some((x0, y0, x1, y1)) = p.shapes.first().map(|q| q.1.bounds()).filter(|b| b.0 >= 0.0 && b.1 >= 0.0) {
+                for (level, kind) in [(loud, "loud"), (soft, "soft")].iter().filter(|l| l.0 > 0) {
+                    let _ = writeln!(s, "hum {} {} {} {} {} {} {}", bits, ((x0 + x1) / 2.0).round(), ((y0 + y1) / 2.0).round(), ((x1 - x0) / 2.0).ceil(), ((y1 - y0) / 2.0).ceil(), kind, level);
+                }
+                if x.loop_pads(p.net).contains(&safe(&p.name)) {
+                    let _ = writeln!(s, "hum {} {} {} 1500000 1500000 loud 100", every, p.at.0.max(0.0).round(), p.at.1.max(0.0).round());
+                }
+            }
+        }
+        for p in planes.iter().filter(|p| poured[p.net]) {
+            let loud = n.nets[p.net].elec.unwrap_or_default().1;
+            if loud > 0 {
+                // A pour is heard on the layers beside it as well.
+                let bits = (0..nl).filter(|k| k.abs_diff(p.layer) < 2).fold(0u32, |a, k| a | 1 << k);
+                for i in filled(p) {
+                    let _ = writeln!(s, "hum {} {} {} {} {} loud {}", bits, i.x, i.y, i.hw, i.hh, loud);
                 }
             }
         }
@@ -1464,7 +1667,35 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
         to, place.all("component").map(|c| c.all("place").count()).sum::<usize>() - unplaced.len(), np, net_names.len(), to_route, poured.iter().filter(|p| **p).count(), nl, text::mm(pitch)
     );
     let _ = writeln!(out, "existing copper: {} pieces kept, {} to be routed anew (--keep {})", kept.len(), dropped, o.keep);
-    let _ = writeln!(out, "taken as given, since DSN doesn't say: {} mm to the board's edge (--edge), {} mm between holes (--hole-clearance)", text::mm(edge), text::mm(o.hole_clearance as i64));
+    let mut guessed = Vec::new();
+    if edge_given.is_none() {
+        guessed.push(format!("{} mm to the board's edge", text::mm(edge)));
+    }
+    if holes_given.is_none() {
+        guessed.push(format!("{} mm between holes", text::mm(hole_clearance as i64)));
+    }
+    if unsized_holes > 0 {
+        guessed.push(format!("{} drilled pads whose hole is as wide as the pad", unsized_holes));
+    }
+    if !guessed.is_empty() {
+        let _ = writeln!(out, "guessed, since DSN doesn't say: {}", guessed.join("; "));
+    }
+    match (&extra, &needs) {
+        (Some(x), Some(n)) => {
+            let count = |f: &dyn Fn(&extra::Need) -> bool| n.nets.iter().filter(|e| f(e)).count();
+            let _ = writeln!(out, "{}: {} nets with a current, {} noisy, {} sensitive; {} pairs, {} groups of equal length",
+                x.path, count(&|e| !e.want.is_empty()), count(&|e| e.elec.is_some_and(|e| e.1 > 0)), count(&|e| e.elec.is_some_and(|e| e.2 > 0)), x.pairs.len(), x.matches.len());
+            for (id, e) in n.nets.iter().enumerate().filter(|(_, e)| !e.want.is_empty()) {
+                let _ = writeln!(out, "  {}: wants {} mm on {}{}{}", shown[id - 1], text::mm(e.want[0] as i64), names[0],
+                    if nl > 2 { format!(", {} mm on {}", text::mm(e.want[1] as i64), names[1]) } else { String::new() },
+                    if poured[id] { String::from(" (poured: the pour has to carry it)") } else { format!(", {} via{} side by side", e.elec.map_or(1, |e| e.3), if e.elec.map_or(1, |e| e.3) == 1 { "" } else { "s" }) });
+            }
+            x.notes.iter().cloned().chain(x.unfilled()).for_each(|n| notes.push(n));
+        }
+        _ => {
+            let _ = writeln!(out, "currents, noise, holes and rules that DSN can't carry: `swiftroute extra {}` writes a form for them (docs/EXTRA.md)", from);
+        }
+    }
     for n in notes {
         let _ = writeln!(out, "note: {}", n);
     }

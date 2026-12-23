@@ -24,6 +24,7 @@ formula is an upper bound, and the heating formula leaves out the planes, so bot
 """
 import argparse, json, math, re, sys
 import numpy as np
+from spec import expand, read
 
 RHO = 1.72e-8            # ohm m, copper at 20 C
 MU0 = 4e-7 * math.pi
@@ -710,19 +711,6 @@ def tree(points):
 
 # ---- the report
 
-def expand(spec, names):
-    """Net specs with patterns resolved: later entries add to and override earlier ones."""
-    out = {}
-    for pat, s in spec["nets"].items():
-        rx = re.compile(pat + r"\Z")
-        for n in names:
-            if n and rx.match(n):
-                t = out.setdefault(n, {})
-                for k, v in s.items():
-                    t[k] = {**t[k], **v} if isinstance(v, dict) and isinstance(t.get(k), dict) else v
-    return out
-
-
 def analyse(path, spec, routes=None):
     b = load_light(path, routes) if routes else load(path)
     gname = spec.get("ground", "GND")
@@ -848,7 +836,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("board"); ap.add_argument("spec"); ap.add_argument("--json"); ap.add_argument("--routes", help="with a .wb as BOARD: its routes, no KiCad needed"); ap.add_argument("--all", action="store_true")
     a = ap.parse_args()
-    R = analyse(a.board, json.load(open(a.spec)), a.routes)
+    R = analyse(a.board, read(a.spec), a.routes)
     if a.json:
         json.dump(R, open(a.json, "w"), indent=1)
     show(R, a.all)

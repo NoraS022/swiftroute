@@ -6,6 +6,7 @@ Every file is line-based text. Words are separated by spaces, and `#` starts a c
 |---|---|---|
 | `BOARD.wb` and `BOARD.wb.json` | `kicad_bridge.py export` | `swiftroute route`, `kicad_bridge.py import/spice` |
 | `BOARD.dsn` | your PCB program | `swiftroute import`, `swiftroute route` |
+| `BOARD.extra.json` | `swiftroute extra`, then you | `swiftroute import`, `route`; `kicad_bridge.py export --elec`; `tools/elec.py` ([EXTRA.md](EXTRA.md)) |
 | `BOARD.wb.map` | `swiftroute import` | `swiftroute ses`, `route`, `resume`: names, units, vias, placement and kept copper for the way back |
 | `OUT/routes.ses` | `swiftroute`, if the board came from a `.dsn` | your PCB program |
 | `OUT/state.ws` | `swiftroute` | `swiftroute resume`, `show`, `check`, `export`, `metrics` |

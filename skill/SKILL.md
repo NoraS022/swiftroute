@@ -1,6 +1,6 @@
 ---
 name: swiftroute
-description: Route a KiCad PCB with SwiftRoute, a small grid router with a separate checker with no UI, and collaborate with it. When it pauses, read its ask.md, draw or steer the hard nets with hints, and resume. Can also produce a few diverse routing candidates and rank them by SPICE estimates. Use when the user wants a KiCad board routed (or partly routed), mentions SwiftRoute (formerly wend), routing candidates, or wants an agent to help a router through a congested area.
+description: Route a PCB (from KiCad, or any program that writes Specctra DSN) with SwiftRoute, a small grid router with a separate checker with no UI, and collaborate with it. When it pauses, read its ask.md, draw or steer the hard nets with hints, and resume. Can also produce a few diverse routing candidates and rank them by SPICE estimates. Use when the user wants a board routed (or partly routed), mentions SwiftRoute (formerly wend), routing candidates, or wants an agent to help a router through a congested area.
 ---
 
 # Routing with SwiftRoute
@@ -19,7 +19,7 @@ KiCad board ──export──► board.wb ──swiftroute route──► route
 
 Paths: `W=~/swiftroute` (the project), `B=$W/bridge/kicad_bridge.py`. `swiftroute` is `$W/target/release/swiftroute`; build it with `cargo build --release` in `$W` if it isn't there (4 seconds).
 
-**Not a KiCad board?** SwiftRoute reads Specctra DSN itself: `swiftroute route board.dsn --out r --pause never --edge MM`, then the user imports `r/routes.ses`. After desk edits, `swiftroute ses board.wb routes.wr out.ses`. See `$W/docs/DSN.md`; ask for the board's copper-to-edge rule, which DSN lacks.
+**Not a KiCad board?** SwiftRoute reads Specctra DSN itself: `swiftroute route board.dsn --out r --pause never --edge MM`, then the user imports `r/routes.ses`. After desk edits, `swiftroute ses board.wb routes.wr out.ses`. See `$W/docs/DSN.md`; DSN lacks currents, noise limits, holes, the layer stack and the edge rule: run `swiftroute extra board.dsn`, fill in the form as `$W/docs/EXTRA.md` says (from schematic and datasheets, guesses marked, one round of questions to the user), and route with `--extra board.extra.json`.
 
 **Never write to the user's board.** Copy the `.kicad_pcb` and its `.kicad_pro` into a work directory, which must hold the `.kicad_pro` because net classes live there. Import into a new file. Tell the user where it is and let them decide whether to merge it.
 

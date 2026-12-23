@@ -317,3 +317,19 @@ The same boards, but read from KiCad's DSN export by SwiftRoute itself and sent 
 - **Writing:** every routed track and via arrived in KiCad exactly, and no part moved.
 - **Not run:** KiCad's full DRC on these boards. The check above covers clearances, hole distances, keepouts and the board's edge. After filling the pours, the only open connections were the net SwiftRoute reported on BLDC, and one ground pad on a cut-off piece of pour on the two-layer board.
 - **Agent Bud's file is older than its board.** Three keepouts were added since, so 17 tracks cross them; none cross the keepouts that the file has. The bridge's 126 of 131 came from the current board with a 0.2 mm edge, so the two counts aren't a fair comparison. Export a fresh DSN before routing.
+
+## DSN with the extra file (2026-12-23)
+
+BLDC v3 from its DSN file with `--edge 0.4 --route-planes --plane-only In1.Cu`, with and without an extra file ([EXTRA.md](EXTRA.md)) that holds the spec in `examples/bldc/`, the layer stack and the rules. Scored by `tools/elec.py`; its currents and noise limits are estimates.
+
+| | Seed | Nets complete | Vias | Checks over their limit, of 121 | Worst noise on a joined net |
+|---|---|---|---|---|---|
+| DSN alone | 1, 2, 3 | 102, **103**, 102 of 103 | 154, 162, 157 | 11, 8, 9 | 22, 21, 23 × its limit |
+| With the extra file | 1, 2, 3 | 101, 101, 102 of 103 | 160, 158, 163 | 9, 8, 9 | **6.1, 6.7, 7.8 ×** |
+
+- **What it buys:** the current-sense nets I_A, I_B and I_C pick up about a third of the noise. The drop on +3V3 and the unequal lengths of the USB pair no longer go over.
+- **What it costs:** one net more stays open, on average, since quiet and wide nets take room. Close those at the desk ([AGENTS.md](AGENTS.md)).
+- **What it doesn't solve:** the sense nets are still over their limit. They have to pass the bridge's switching loops, which is a matter of placement.
+- **Same input, same instructions:** from the same board and spec, the DSN reader and the KiCad bridge give every net the same wanted widths, layer prices and starting width.
+- **Checked in KiCad (seed 2 with the file):** all 2,835 pieces arrived exactly; 0 of 11,089 copper pairs too close, no holes too close, nothing beyond the edge rule or in a keepout. KiCad's full DRC was not run.
+- **The empty form changes nothing:** on all 25 DSN files at hand, a board imported with it is routed from the same data as without.

@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 1010" width="1120" height="1010" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">SwiftRoute: the ways in and out</title>
+<desc id="d">A KiCad board enters through the bridge, any other board as Specctra DSN with an optional file of extra facts. Both become board.wb. route, resume, candidates, look, edit and verify work on it and write routes.wr, which returns through the bridge or as a session file, and can be scored.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5b6472"/></marker></defs>
+<rect width="1120" height="1010" fill="#ffffff"/>
+<text x="24" y="36" font-size="21" font-weight="700" fill="#1b2330">SwiftRoute: the ways in and out</text>
+<rect x="560" y="23" width="15" height="15" rx="3" fill="#e3edfb" stroke="#3b73c4"/><text x="582" y="35" font-size="13" fill="#3b4452">runs alone</text>
+<rect x="678.0" y="23" width="15" height="15" rx="3" fill="#e4f3e8" stroke="#3d8f57"/><text x="700.0" y="35" font-size="13" fill="#3b4452">needs KiCad</text>
+<rect x="803.2" y="23" width="15" height="15" rx="3" fill="#fdeeda" stroke="#cc7a1b"/><text x="825.2" y="35" font-size="13" fill="#3b4452">you or an agent write it</text>
+<rect x="1022.0" y="23" width="15" height="15" rx="3" fill="#f3f4f6" stroke="#9aa3b0"/><text x="1044.0" y="35" font-size="13" fill="#3b4452">a file</text>
+<text x="24" y="100" font-size="12.5" font-weight="700" fill="#5b6472" letter-spacing="0.4">You have</text>
+<rect x="110" y="64" width="290" height="70" rx="8" fill="#f3f4f6" stroke="#9aa3b0" stroke-width="1.5"/>
+<text x="124" y="89" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">board.kicad_pcb</text>
+<text x="124" y="110" font-size="13" fill="#3b4452">a KiCad board (work on a copy)</text>
+<rect x="430" y="64" width="310" height="70" rx="8" fill="#f3f4f6" stroke="#9aa3b0" stroke-width="1.5"/>
+<text x="444" y="89" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">board.dsn</text>
+<text x="444" y="110" font-size="13" fill="#3b4452">from any program that writes Specctra</text>
+<rect x="770" y="64" width="310" height="108" rx="8" fill="#fdeeda" stroke="#cc7a1b" stroke-width="1.5"/>
+<text x="784" y="89" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">board.extra.json</text>
+<text x="784" y="110" font-size="13" fill="#3b4452">what DSN can’t say: currents, noise,</text>
+<text x="784" y="128" font-size="13" fill="#3b4452">holes, layer stack, equal lengths.</text>
+<text x="784" y="146" font-size="13" fill="#3b4452">Optional. docs/EXTRA.md</text>
+<text x="24" y="230" font-size="12.5" font-weight="700" fill="#5b6472" letter-spacing="0.4">Way in</text>
+<rect x="110" y="196" width="290" height="92" rx="8" fill="#e4f3e8" stroke="#3d8f57" stroke-width="1.5"/>
+<text x="124" y="221" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">kicad_bridge.py export</text>
+<text x="124" y="242" font-size="13" fill="#3b4452">--elec takes the same extra file</text>
+<text x="388" y="278" font-size="11.5" fill="#5b6472" text-anchor="end">bridge/</text>
+<rect x="430" y="196" width="310" height="92" rx="8" fill="#e3edfb" stroke="#3b73c4" stroke-width="1.5"/>
+<text x="444" y="221" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">swiftroute import</text>
+<text x="444" y="242" font-size="13" fill="#3b4452">--extra FILE. route does this step</text>
+<text x="444" y="260" font-size="13" fill="#3b4452">itself when it is given a .dsn</text>
+<text x="728" y="278" font-size="11.5" fill="#5b6472" text-anchor="end">router/src/dsn.rs</text>
+<rect x="770" y="216" width="310" height="72" rx="8" fill="#e3edfb" stroke="#3b73c4" stroke-width="1.5"/>
+<text x="784" y="241" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">swiftroute extra</text>
+<text x="784" y="262" font-size="13" fill="#3b4452">writes the empty form for a .dsn</text>
+<text x="1068" y="278" font-size="11.5" fill="#5b6472" text-anchor="end">router/src/extra.rs</text>
+<text x="24" y="355" font-size="12.5" font-weight="700" fill="#5b6472" letter-spacing="0.4">Board</text>
+<rect x="110" y="330" width="970" height="44" rx="8" fill="#f3f4f6" stroke="#9aa3b0" stroke-width="1.5"/>
+<text x="124" y="355" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">board.wb</text>
+<text x="220" y="355" font-size="13" fill="#3b4452">the one board format every command below reads. You can also write it by hand (docs/FORMATS.md)</text>
+<text x="24" y="450" font-size="12.5" font-weight="700" fill="#5b6472" letter-spacing="0.4">Work</text>
+<rect x="110" y="416" width="290" height="110" rx="8" fill="#e3edfb" stroke="#3b73c4" stroke-width="1.5"/>
+<text x="124" y="441" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">swiftroute route</text>
+<text x="124" y="462" font-size="13" fill="#3b4452">finds the routes; --tries N, --hints FILE</text>
+<text x="124" y="480" font-size="13" fill="#3b4452">The separate checker (check/) judges</text>
+<text x="124" y="498" font-size="13" fill="#3b4452">the result</text>
+<text x="388" y="516" font-size="11.5" fill="#5b6472" text-anchor="end">router/src/route.rs</text>
+<rect x="110" y="580" width="290" height="92" rx="8" fill="#fdeeda" stroke="#cc7a1b" stroke-width="1.5"/>
+<text x="124" y="605" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">ask.md → hints</text>
+<text x="124" y="626" font-size="13" fill="#3b4452">written when it is stuck; answer it, then</text>
+<text x="124" y="644" font-size="13" fill="#3b4452">swiftroute resume state.ws --hints FILE</text>
+<rect x="430" y="416" width="310" height="110" rx="8" fill="#e3edfb" stroke="#3b73c4" stroke-width="1.5"/>
+<text x="444" y="441" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">swiftroute candidates</text>
+<text x="444" y="462" font-size="13" fill="#3b4452">a few boards that differ, to compare</text>
+<text x="444" y="480" font-size="13" fill="#3b4452">in SPICE. Then go on with one of them</text>
+<text x="728" y="516" font-size="11.5" fill="#5b6472" text-anchor="end">router/src/main.rs</text>
+<rect x="770" y="416" width="310" height="110" rx="8" fill="#e3edfb" stroke="#3b73c4" stroke-width="1.5"/>
+<text x="784" y="441" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">swiftroute look, edit, verify</text>
+<text x="784" y="462" font-size="13" fill="#3b4452">see a net’s free room as a picture,</text>
+<text x="784" y="480" font-size="13" fill="#3b4452">draw or move many tracks at once,</text>
+<text x="784" y="498" font-size="13" fill="#3b4452">check the whole board again</text>
+<text x="1068" y="516" font-size="11.5" fill="#5b6472" text-anchor="end">router/src/desk.rs</text>
+<rect x="770" y="580" width="310" height="92" rx="8" fill="#fdeeda" stroke="#cc7a1b" stroke-width="1.5"/>
+<text x="784" y="605" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">edits.txt</text>
+<text x="784" y="626" font-size="13" fill="#3b4452">wire, via, auto, reroute, width, tidy …</text>
+<text x="784" y="644" font-size="13" fill="#3b4452">docs/AGENTS.md</text>
+<text x="24" y="755" font-size="12.5" font-weight="700" fill="#5b6472" letter-spacing="0.4">Routes</text>
+<rect x="110" y="730" width="970" height="44" rx="8" fill="#f3f4f6" stroke="#9aa3b0" stroke-width="1.5"/>
+<text x="124" y="755" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">routes.wr</text>
+<text x="230" y="755" font-size="13" fill="#3b4452">tracks and vias only</text>
+<text x="24" y="850" font-size="12.5" font-weight="700" fill="#5b6472" letter-spacing="0.4">Way out</text>
+<rect x="110" y="816" width="290" height="70" rx="8" fill="#e4f3e8" stroke="#3d8f57" stroke-width="1.5"/>
+<text x="124" y="841" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">kicad_bridge.py import</text>
+<text x="124" y="862" font-size="13" fill="#3b4452">into a new board file</text>
+<text x="388" y="876" font-size="11.5" fill="#5b6472" text-anchor="end">bridge/</text>
+<rect x="430" y="816" width="310" height="70" rx="8" fill="#e3edfb" stroke="#3b73c4" stroke-width="1.5"/>
+<text x="444" y="841" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">swiftroute ses</text>
+<text x="444" y="862" font-size="13" fill="#3b4452">route writes routes.ses itself</text>
+<text x="728" y="876" font-size="11.5" fill="#5b6472" text-anchor="end">dsn.rs</text>
+<rect x="770" y="816" width="310" height="70" rx="8" fill="#e3edfb" stroke="#3b73c4" stroke-width="1.5"/>
+<text x="784" y="841" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">tools/elec.py</text>
+<text x="784" y="862" font-size="13" fill="#3b4452">scores it against the extra file</text>
+<text x="1068" y="876" font-size="11.5" fill="#5b6472" text-anchor="end">Python</text>
+<text x="24" y="955" font-size="12.5" font-weight="700" fill="#5b6472" letter-spacing="0.4">You get</text>
+<rect x="110" y="926" width="290" height="66" rx="8" fill="#f3f4f6" stroke="#9aa3b0" stroke-width="1.5"/>
+<text x="124" y="951" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">routed.kicad_pcb</text>
+<text x="124" y="972" font-size="13" fill="#3b4452">run KiCad’s DRC: it has the last word</text>
+<rect x="430" y="926" width="310" height="66" rx="8" fill="#f3f4f6" stroke="#9aa3b0" stroke-width="1.5"/>
+<text x="444" y="951" font-size="15" font-weight="700" fill="#1b2330" font-family="ui-monospace, Menlo, DejaVu Sans Mono, monospace">routes.ses</text>
+<text x="444" y="972" font-size="13" fill="#3b4452">import it, refill pours, run your DRC</text>
+<rect x="770" y="926" width="310" height="66" rx="8" fill="#f3f4f6" stroke="#9aa3b0" stroke-width="1.5"/>
+<text x="784" y="951" font-size="15" font-weight="700" fill="#1b2330">what is over its limit</text>
+<text x="784" y="972" font-size="13" fill="#3b4452">drop, heat, noise, inductance</text>
+<path d="M255 134 L255 196" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M585 134 L585 196" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M830 216 L830 172" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="840" y="199" font-size="12.5" fill="#3b4452">the form</text>
+<path d="M770 150 L746 150 L746 216 L740 216" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M255 288 L255 330" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M585 288 L585 330" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M255 374 L255 416" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M585 374 L585 416" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M925 374 L925 416" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M195 526 L195 580" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="203" y="558" font-size="12.5" fill="#3b4452">stuck</text>
+<path d="M315 580 L315 526" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="323" y="558" font-size="12.5" fill="#3b4452">resume</text>
+<path d="M925 580 L925 526" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M400 500 L414 500 L414 730" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M585 526 L585 730" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M1080 500 L1096 500 L1096 745 L1080 745" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M255 774 L255 816" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M585 774 L585 816" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M925 774 L925 816" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M255 886 L255 926" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M585 886 L585 926" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M925 886 L925 926" fill="none" stroke="#5b6472" stroke-width="1.6" marker-end="url(#a)"/>
+</svg>

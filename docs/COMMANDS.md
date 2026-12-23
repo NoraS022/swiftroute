@@ -56,10 +56,12 @@ They are tuned together. Change one only against a measurement.
 ```
 swiftroute import BOARD.dsn [BOARD.wb] [--keep pours|all|none] [--edge MM] [--pitch MM] [--hole-clearance MM]
             [--route-planes [--plane-only LAYER]...] [--trust-zones all|planes] [--thermal pth|none] [--guard-pours auto|none]
+            [--extra FILE]
+swiftroute extra BOARD.dsn [OUT.json]
 swiftroute ses BOARD.wb ROUTES.wr [OUT.ses]
 ```
 
-`route` takes the same options when it is given a `.dsn`, and then also writes `routes.ses`. So do `resume` and `candidates` for a board that came from one. Explained in [DSN.md](DSN.md).
+`route` takes the same options when it is given a `.dsn`, and then also writes `routes.ses`. So do `resume` and `candidates` for a board that came from one. `extra` writes an empty form for what DSN can't say, by default `BOARD.extra.json`, and never over an existing file; `--extra` takes it back filled in ([EXTRA.md](EXTRA.md)). Explained in [DSN.md](DSN.md).
 
 ## Looking and editing
 

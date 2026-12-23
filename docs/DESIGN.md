@@ -10,6 +10,7 @@ A small trusted core judges the result, and a larger untrusted program does the 
 | `router/` | No, except where noted below | Routing, hints, candidates, files |
 | `bridge/` | Yes | KiCad geometry to rounded rectangles, and back |
 | `router/src/dsn.rs` | Yes | Specctra DSN geometry to rounded rectangles, and back |
+| `router/src/extra.rs` | For rules and holes, yes | The extra file: clearances, holes, and needs turned into widths and prices |
 | KiCad DRC | Independent second opinion | Run after import |
 
 ## What the checker guarantees

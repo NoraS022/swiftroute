@@ -20,7 +20,7 @@ Steps 2 to 5 need no KiCad. Go round 3, 4, 5 until both the open list and the el
 
 ## 1. Tell it what the board needs
 
-**The electrical spec is worth more than any setting.** On twelve test boards it took the checks over their limit from 155 to 8, with the same router. Write `board.elec.json` from the schematic and the datasheets (format in ELECTRICAL.md):
+**The electrical spec is worth more than any setting.** On twelve test boards it took the checks over their limit from 155 to 8, with the same router. Write `board.elec.json` from the schematic and the datasheets (how to find each figure: [EXTRA.md](EXTRA.md)):
 
 - `current` for every net above about 0.3 A: average, peak, source pads, load pads, allowed drop (1% of the rail is a fair start);
 - `switch` for whatever switches fast: half bridges, gates, bootstrap, buck nodes;

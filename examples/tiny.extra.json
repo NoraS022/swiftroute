@@ -1,0 +1,29 @@
+{
+// What examples/tiny.dsn can't say, filled in as docs/EXTRA.md describes.
+// Started with:  swiftroute extra examples/tiny.dsn
+"about": "An invented board: every figure is made up to show the format.",
+
+"board": {
+  "about": "a common 4-layer stack; the hole of HDR's pins is from the header's drawing",
+  "edge_mm": 0.3,
+  "hole_clearance_mm": 0.25,
+  // Top Layer, Ground, Inner 2, Bottom Layer
+  "copper_mm": [0.035, 0.0175, 0.0175, 0.035],
+  "gaps_mm": [0.21, 1.065, 0.21],
+  "pad_holes_mm": {"ROUND60": 0.9},
+  "via_holes_mm": {"VIA24": 0.3}
+},
+
+"ground": "GND",
+"heat_k": 10, "via_k": 10,
+
+"nets": {
+  // The header feeds both chips; U1 takes three quarters of it.
+  "VCC": {"current": {"avg": 1.2, "max": 2.0, "from": ["J_1.3"], "to": {"U1.4": 3, "U2.4": 1, "R1.2": 0}, "drop_mv": 50}},
+  "CLK": {"fast": true, "bare_mm": 5, "switch": {"dv": 3.3, "di": 0.02, "tr": 2e-9}},
+  "DATA_IN": {"noise_mv": 300, "z": 1000, "c": 1e-11, "layers": {"Bottom Layer": 200}}
+},
+
+"pairs": [],
+"match": [{"name": "bus", "nets": ["CLK", "DATA_IN"], "tolerance_mm": 5}]
+}

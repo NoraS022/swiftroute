@@ -15,7 +15,9 @@ A board can have every net joined, few vias and no DRC errors, and still not wor
   "pairs": [{"nets": ["USB_DP", "USB_DM"], "mismatch_mm": 3.8, "area_mm2": 20}] }
 ```
 
-- Net names are regular expressions. Later entries add to earlier ones.
+- A key is a net's exact name, or a regular expression for whole names. Later entries add to earlier ones.
+- It is the electrical part of the extra file. [EXTRA.md](EXTRA.md) says where to find each figure, and lists the keys for boards from DSN. `null` and lines that start with `//` are allowed.
+- Without `to`, all other pads share the current equally.
 - `current`: `avg` is the rms current (heat), `max` the peak (drop), in amperes. `from` lists the source pads, `to` the load pads with their shares.
 - `switch`: a net that makes noise. `dv` volts and `di` amperes change in `tr` seconds. `at` lists the pads of the loop that carries the fast current, when the net is a pour.
 - `noise_mv`: what a net stands, with its impedance `z` in ohms and capacitance `c` in farads. `nh`: the inductance it stands.
@@ -44,7 +46,7 @@ A net that isn't joined fails all its checks. `stress` is the geometric mean of 
 
 ## What the router does
 
-`kicad_bridge.py export --elec SPEC.json` turns the spec into instructions per net (FORMATS.md):
+`kicad_bridge.py export --elec SPEC.json`, or for a DSN file `swiftroute import --extra SPEC.json`, turns the spec into instructions per net (FORMATS.md):
 
 - **Width.** The width each layer needs for the heat (at 60% of the limit) and the drop. Tracks start as wide as the net's smallest pad allows, up to 0.8 mm. After routing, `widen` grows them step by step into free room, up to 5 mm.
 - **Price by resistance.** For such a net, a cell where fixed copper leaves less than the wanted width costs more in proportion, and thin inner copper costs more. A cheap way is then a way of low resistance.

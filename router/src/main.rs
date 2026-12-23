@@ -12,6 +12,7 @@ mod desk;
 mod dsn;
 mod elec;
 mod export;
+mod extra;
 mod grid;
 mod hints;
 mod plot;
@@ -40,7 +41,9 @@ const HELP: &str = "SwiftRoute: a small PCB router for agents, with a separate c
 Any PCB program that writes Specctra DSN and reads SES (docs/DSN.md):
   swiftroute import BOARD.dsn [BOARD.wb] [--keep pours|all|none] [--edge MM] [--pitch MM] [--hole-clearance MM]
               [--route-planes [--plane-only LAYER]...] [--trust-zones all|planes] [--thermal pth|none]
-              [--guard-pours auto|none]
+              [--guard-pours auto|none] [--extra FILE]
+  swiftroute extra BOARD.dsn [OUT.json]      a form for what DSN can't say: currents, noise, holes, layer
+              stack, equal lengths. Fill it in (docs/EXTRA.md) and give it back with --extra
   swiftroute ses BOARD.wb ROUTES.wr [OUT.ses]      after changing routes with `swiftroute edit`
 
 Writes into DIR (default `out`): state.ws, routes.wr, metrics.txt, report.txt, and ask.md
@@ -907,7 +910,21 @@ fn main_inner(args: Vec<String>) -> Result<i32, String> {
         return Ok(DONE);
     }
     let cmd = o.words[0].clone();
-    if text::same(&cmd, "import") {
+    if text::same(&cmd, "extra") {
+        if !design {
+            return Err(String::from("extra needs a Specctra .dsn file"));
+        }
+        let to = match o.words.get(2) {
+            Some(t) => t.clone(),
+            None => format!("{}.extra.json", &o.words[1][..o.words[1].len() - 4]),
+        };
+        if std::path::Path::new(&to).exists() {
+            return Err(format!("`{}` is there already; name another file to write an empty form", to));
+        }
+        from.form = Some(to);
+        print!("{}", dsn::import(&o.words[1], "", &from)?);
+        Ok(DONE)
+    } else if text::same(&cmd, "import") {
         if !design {
             return Err(String::from("import needs a Specctra .dsn file"));
         }

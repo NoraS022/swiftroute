@@ -45,6 +45,9 @@ import sys
 
 import pcbnew
 
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "tools"))
+from spec import expand, read as read_spec  # noqa: E402
+
 NM = 1_000_000  # per mm
 DRILL = 1 << 29
 VIA = 1 << 30
@@ -99,23 +102,10 @@ def ipc2221_width_mm(amps, copper_mm, external=True, rise_c=10.0):
 
 # ---- What the electrical spec asks of the router (docs/ELECTRICAL.md)
 
-def net_specs(spec, names):
-    """The spec of each net, its patterns resolved: later entries add to earlier ones."""
-    out = {}
-    for pat, t in spec["nets"].items():
-        rx = re.compile(pat + r"\Z")
-        for n in names:
-            if rx.match(n):
-                u = out.setdefault(n, {})
-                for k, v in t.items():
-                    u[k] = {**u[k], **v} if isinstance(v, dict) and isinstance(u.get(k), dict) else v
-    return out
-
-
 def electrical_needs(path, board, pads, net_names, layers, board_path):
     """From currents, switching speeds and noise limits to widths, vias, layer prices and levels."""
-    spec = json.load(open(path))
-    S = net_specs(spec, net_names)
+    spec = read_spec(path)
+    S = expand(spec, net_names)
     names = [board.GetLayerName(l) for l in layers]
     copper, diel = stackup(board_path)
     nl = len(layers)
@@ -160,10 +150,12 @@ def electrical_needs(path, board, pads, net_names, layers, board_path):
             avg, peak = c["avg"], c.get("max", c["avg"])
             at = lambda p: (p.GetPosition().x / NM, p.GetPosition().y / NM)
             label = lambda p: f"{p.GetParentFootprint().GetReference()}.{p.GetNumber()}"
-            to = c.get("to") or {}
+            # No loads named: every other pad takes the same.
+            to = c.get("to") or [label(p) for p in ps if label(p) not in c["from"]]
+            to = to if isinstance(to, dict) else dict.fromkeys(to, 1)
             src = [at(p) for p in ps if label(p) in c["from"]]
             dst = [(at(p), to.get(label(p), 0)) for p in ps if label(p) in to]
-            if src and dst:
+            if src and sum(w for _, w in dst) > 0:
                 total = sum(w for _, w in dst)
                 far = lambda q: min(abs(q[0] - a[0]) + abs(q[1] - a[1]) for a in src)
                 # Current times distance, as if each load had its own track; the farthest as the run.
