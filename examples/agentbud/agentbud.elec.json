@@ -1,0 +1,54 @@
+{
+ "about": "Agent Bud Rev 0.2. DRAFT: every current, edge speed and noise limit here is an estimate. See README.md beside this file for where each one comes from and which to correct first.",
+ "ground": "GND", "heat_k": 10, "via_k": 10,
+ "nets": {
+  "VBUS": {"current": {"avg": 0.3, "max": 0.5, "from": ["J1.A4", "J1.A9", "J1.B4", "J1.B9"], "to": {"U6.A2": 1}, "drop_mv": 50}},
+  "VBAT": {"current": {"avg": 0.45, "max": 1.0, "from": ["TP10.1"], "to": {"U6.C2": 1}, "drop_mv": 37}},
+  "VSYS": {"current": {"avg": 0.45, "max": 1.0, "from": ["U6.B2"], "to": {"U8.1": 45, "U8.10": 5, "U11.3": 20, "U12.3": 18, "U13.3": 8, "U9.3": 6}, "drop_mv": 37}},
+  "3V3_AON": {"current": {"avg": 0.3, "max": 0.8, "from": ["U8.6"], "to": {"U15.A2": 80, "TP5.1": 12, "U5.49": 4, "U5.1": 2, "U14.8": 1}, "drop_mv": 33}},
+  "VCC_3V3": {"current": {"avg": 0.25, "max": 0.6, "from": ["U15.A1"], "to": {"U4.37": 45, "U4.38": 5, "U4.1": 5, "U4.14": 5, "U2.8": 12, "U16.A2": 10, "U10.14": 6, "U1.13": 3, "U1.61": 3, "U1.108": 3, "U1.28": 3}, "drop_mv": 66}},
+  "VCC_3V3_CAM": {"current": {"avg": 0.08, "max": 0.15, "from": ["U16.A1"], "to": {"J5.19": 1, "J5.20": 1}, "drop_mv": 33}},
+  "VCC_1V8": {"current": {"avg": 0.08, "max": 0.2, "from": ["L5.2"], "to": {"U1.1": 1, "U1.24": 1, "U1.53": 1, "U1.70": 1, "U1.96": 1, "FB1.1": 1}, "drop_mv": 36}},
+  "VDD_0V9": {"current": {"avg": 0.4, "max": 0.9, "from": ["L2.2"], "to": {"U1.10": 1, "U1.51": 1, "U1.54": 1, "U1.55": 1, "U1.67": 1, "U1.71": 1, "U1.82": 1, "U1.103": 1, "U1.116": 1}, "drop_mv": 27}},
+  "VDD_CPU": {"current": {"avg": 0.35, "max": 0.8, "from": ["L3.2"], "to": {"U1.115": 1}, "drop_mv": 28}},
+  "VCC_DDR": {"current": {"avg": 0.15, "max": 0.4, "from": ["L4.2"], "to": {"U1.49": 1, "U1.50": 1, "U1.56": 1}, "drop_mv": 15}},
+  "WL_1V25": {"current": {"avg": 0.1, "max": 0.25, "from": ["L7.2"], "to": {"U4.3": 1, "U4.5": 1, "U4.8": 1, "U4.9": 1, "U4.13": 1, "U4.40": 1}, "drop_mv": 25}},
+  "RP_DVDD": {"current": {"avg": 0.03, "max": 0.1, "from": ["L6.2"], "to": {"U5.6": 1, "U5.23": 1, "U5.39": 1}, "drop_mv": 22}},
+  "MOTOR_N": {"current": {"avg": 0.08, "max": 0.12, "from": ["TP6.1"], "to": {"Q1.3": 1}, "drop_mv": 50}},
+
+  "BB_L1": {"current": {"avg": 0.45, "max": 1.2, "from": ["U8.9"], "to": {"L1.1": 1}, "drop_mv": 30}, "switch": {"dv": 4.2, "tr": 5e-9, "di": 1.0}},
+  "BB_L2": {"current": {"avg": 0.45, "max": 1.2, "from": ["L1.2"], "to": {"U8.7": 1}, "drop_mv": 30}, "switch": {"dv": 3.3, "tr": 5e-9, "di": 1.0}},
+  "SW_0V9": {"current": {"avg": 0.4, "max": 1.1, "from": ["U11.4"], "to": {"L2.1": 1}, "drop_mv": 30}, "switch": {"dv": 4.2, "tr": 5e-9, "di": 1.0}},
+  "SW_CPU": {"current": {"avg": 0.35, "max": 1.0, "from": ["U12.4"], "to": {"L3.1": 1}, "drop_mv": 30}, "switch": {"dv": 4.2, "tr": 5e-9, "di": 0.9}},
+  "SW_DDR": {"current": {"avg": 0.15, "max": 0.6, "from": ["U13.4"], "to": {"L4.1": 1}, "drop_mv": 30}, "switch": {"dv": 4.2, "tr": 5e-9, "di": 0.5}},
+  "SW_1V8": {"current": {"avg": 0.08, "max": 0.4, "from": ["U9.4"], "to": {"L5.1": 1}, "drop_mv": 30}, "switch": {"dv": 4.2, "tr": 5e-9, "di": 0.4}},
+  "WL_SW_LX": {"current": {"avg": 0.1, "max": 0.35, "from": ["U4.36"], "to": {"L7.1": 1}, "drop_mv": 30}, "switch": {"dv": 3.3, "tr": 5e-9, "di": 0.3}},
+  "RP_VREG_LX": {"current": {"avg": 0.03, "max": 0.2, "from": ["U5.48"], "to": {"L6.1": 1}, "drop_mv": 30}, "switch": {"dv": 3.3, "tr": 5e-9, "di": 0.2}},
+
+  "FB_0V9": {"z": 33300, "c": 1e-11, "noise_mv": 12, "ignore": ["SW_0V9"]},
+  "FB_CPU": {"z": 35900, "c": 1e-11, "noise_mv": 12, "ignore": ["SW_CPU"]},
+  "FB_DDR": {"z": 54500, "c": 1e-11, "noise_mv": 12, "ignore": ["SW_DDR"]},
+  "FB_1V8": {"z": 66700, "c": 1e-11, "noise_mv": 12, "ignore": ["SW_1V8"]},
+  "BB_FB": {"z": 77200, "c": 1e-11, "noise_mv": 10, "ignore": ["BB_L1", "BB_L2"]},
+
+  "MIC[01]_[NP]|MIC[12]_OUT": {"z": 400, "c": 1e-10, "noise_mv": 1},
+  "AUDIO_LINEOUT|AMP_IN": {"z": 600, "c": 1e-10, "noise_mv": 3},
+  "MICBIAS|CODEC_VCM": {"z": 100, "c": 1e-6, "noise_mv": 1},
+  "VBAT_DIV": {"z": 50000, "c": 1e-7, "noise_mv": 5},
+  "OSC_XIN|OSC_XOUT|WL_XI|WL_XO|RP_XIN|RP_XOUT|RP_XTAL_O": {"z": 400, "c": 1.2e-11, "noise_mv": 200, "nh": 10},
+
+  "WL_RF|WL_ANT": {"z": 50, "c": 1e-12, "noise_mv": 20, "fast": true, "bare_mm": 1},
+  "CSI_.*": {"z": 50, "c": 1e-12, "noise_mv": 40, "fast": true, "bare_mm": 2},
+  "USB_D[PM]": {"z": 45, "c": 1e-11, "noise_mv": 100, "fast": true, "bare_mm": 5},
+  "WL_SDIO_.*|SD_CLK|SD_CLK_NAND|SD_CMD|SD_D[0-3]|CAM_MCLK": {"z": 50, "c": 1e-11, "noise_mv": 400, "fast": true, "bare_mm": 10},
+  "SOC_RESET_N|RP_RUN": {"z": 10000, "c": 1e-9, "noise_mv": 400}
+ },
+ "pairs": [
+  {"nets": ["CSI_CK_P", "CSI_CK_N"], "mismatch_mm": 0.1, "area_mm2": 5},
+  {"nets": ["CSI_D0_P", "CSI_D0_N"], "mismatch_mm": 0.1, "area_mm2": 5},
+  {"nets": ["CSI_D1_P", "CSI_D1_N"], "mismatch_mm": 0.1, "area_mm2": 5},
+  {"nets": ["USB_DP", "USB_DM"], "mismatch_mm": 3.8, "area_mm2": 20},
+  {"nets": ["MIC0_P", "MIC0_N"], "mismatch_mm": 10, "area_mm2": 10},
+  {"nets": ["MIC1_P", "MIC1_N"], "mismatch_mm": 10, "area_mm2": 10}
+ ]
+}

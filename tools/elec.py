@@ -149,7 +149,7 @@ def load_light(wb, routes):
             c = r * 0.29                       # a rounded corner as one cut
             X, Y = hw + r, hh + r
             pts = [(x - X, y - Y + c), (x - X + c, y - Y), (x + X - c, y - Y), (x + X, y - Y + c), (x + X, y + Y - c), (x + X - c, y + Y), (x - X + c, y + Y), (x - X, y + Y - c)]
-            last = dict(net=net, name="", x=x, y=y, layers=ls, pts=pts, drill=0.0, clr=mm(w[8]), pad=k == "pad")
+            last = dict(net=net, name="", x=x, y=y, layers=ls, pts=pts, drill=0.0, clr=mm(w[8]), pad=k == "pad", box=(hw, hh, r))
             if ls:
                 b.pads.append(last)
         elif k == "pin" and last:
@@ -161,6 +161,18 @@ def load_light(wb, routes):
                     p["drill"] = 2 * mm(w[3])
         elif k == "guard" and len(w) > 6:
             guards.append((nets[w[6]], int(w[1]), *(mm(v) for v in w[2:6])))
+    # Copper kept from before the routing is written as pads without a pin: tracks and vias again.
+    kept = [p for p in b.pads if p["pad"] and not p["name"]]
+    b.pads = [p for p in b.pads if not (p["pad"] and not p["name"])]
+    for p in kept:
+        (hw, hh, r), x, y = p["box"], p["x"], p["y"]
+        if hw == hh == 0:
+            b.vias.append((p["net"], x, y, 2 * r, p["drill"] or r))
+            continue
+        for l in p["layers"]:
+            b.segs.append((p["net"], l, x - hw, y - hh, x + hw, y + hh, 2 * r))
+            if hw and hh:                  # a slanted step covers a box: either diagonal may be the track
+                b.segs.append((p["net"], l, x - hw, y + hh, x + hw, y - hh, 2 * r))
     n = len(b.names); b.nl = n
     b.cu = cu or [0.035] + [0.0175] * (n - 2) + [0.035]
     b.below = (gaps or ([0.2104, 1.065, 0.2104] if n == 4 else [1.5 / max(1, n - 1)] * (n - 1))) + [0]; b.er = [4.4] * n

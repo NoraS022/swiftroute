@@ -1,0 +1,113 @@
+# Commands
+
+`wend` needs no KiCad. The bridge does. Files are described in [FORMATS.md](FORMATS.md).
+
+## Exit status of `wend`
+
+| | `route`, `resume` | `edit` | `verify` |
+|---|---|---|---|
+| 0 | every net routed and the checker accepts it | every edit done | clean, every net joined |
+| 1 | error: bad file or option | same | same |
+| 2 | the checker refused the routing | | not clean |
+| 3 | paused: read `ask.md` | | |
+| 4 | some nets unrouted, the rest clean | some edits refused | clean, but nets are open |
+
+`edit` can end with 0 while nets are open, for instance after a `del`. Use `verify` for that question.
+
+## Routing
+
+```
+wend route BOARD.wb [--out DIR] [--hints FILE] [--pause stuck|always|never] [--tries N] [--set KEY=N]...
+wend resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
+wend candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
+```
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--out DIR` | where the results go | `out` |
+| `--pause` | when to stop and ask: `stuck`, `always` or `never` | `stuck` |
+| `--hints FILE` | hints for the router ([FORMATS.md](FORMATS.md#hints)) | none |
+| `--tries N` | N seeds at once, one thread and one share of memory each; keeps the best | 1 for `route` |
+| `--keep K` | most candidates to keep | 3 |
+| `--set KEY=N` | a setting from the table below; repeatable | |
+
+`candidates` varies the via cost by itself, around lower values than `route` uses, so its boards tend to have more vias than a plain `route`.
+
+### Settings
+
+They are tuned together. Change one only against a measurement.
+
+| Key | Default | What it does |
+|---|---|---|
+| `seed` | 1 | another seed is another, equally good attempt |
+| `via_cost` | 3200 | price of a via; a grid step is 100. Higher: fewer vias, longer tracks |
+| `wrong_dir` | 60 | surcharge in percent for running against a layer's direction |
+| `iters`, `stall` | 200, 60 | most rounds of negotiation; rounds without progress before stopping |
+| `pres`, `pres_growth` | 50, 120 | price in percent of sharing room with another net, and its growth each round |
+| `hist_step` | 100 | how much a contested cell's price goes up each round, for good |
+| `rip_rounds`, `rip_victims`, `local_iters` | 3, 3, 30 | repair: rounds, nets that may be moved for one stuck net, rounds among them |
+| `via_trim`, `trim_wrong`, `trim_hist` | 4, 5, 1 | via trimming afterwards: how much dearer vias are (0 is off), direction surcharge, use history |
+| `shake`, `shake_victims` | 4, 3 | rounds of group moves that save vias (0 is off), and nets moved together |
+| `noise_cost`, `room_cost` | 100, 100 | weight of the electrical spec's noise, and of room for wide tracks |
+| `incremental` | 1 | reroute only the wires that clash; 0 reroutes the whole net |
+
+## Looking and editing
+
+```
+wend look BOARD.wb ROUTES.wr [--net N] [--box X0,Y0,X1,Y1] [--png FILE] [--px N] [--list]
+wend edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]] [any option of look]
+wend verify BOARD.wb ROUTES.wr
+```
+
+`edit` changes `ROUTES.wr` in place, so copy it first if you may want it back. `-` reads the edits from standard input. `--px` is the picture's longer side, 300 to 4000 (1400). The edit language is in [AGENTS.md](AGENTS.md#edit).
+
+## Working on a saved state
+
+```
+wend check STATE.ws                 the checker's verdict, worked out again
+wend show STATE.ws [--layer L] [--box i0,j0 i1,j1] [--net NET]      a text map; the box is in grid cells
+wend export STATE.ws                routes for KiCad, to standard output
+wend metrics STATE.ws               lengths, vias and neighbours, to standard output
+```
+
+## The bridge: `bridge/kicad_bridge.py`
+
+```
+export BOARD.kicad_pcb OUT.wb [options]
+import BOARD.kicad_pcb ROUTES.wr OUT.kicad_pcb [--map OUT.wb.json] [--no-fill]
+drc BOARD.kicad_pcb [--json FILE]
+spice METRICS.txt OUT.lib --board BOARD.kicad_pcb --map OUT.wb.json
+spice-eval CAND_DIR... --board BOARD.kicad_pcb --map OUT.wb.json [--top N]
+```
+
+`import` writes a new board and leaves the input alone. Export options:
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--elec SPEC.json` | currents, switching and noise limits ([ELECTRICAL.md](ELECTRICAL.md)) | none |
+| `--keep pours\|all\|none` | which existing tracks stay | `pours`: only those of nets wend won't route |
+| `--pitch MM` | grid pitch. Finer reaches tighter pads and costs time and memory | half of the smallest width + clearance |
+| `--route-planes` | allow tracks on inner layers that are one single pour | off |
+| `--plane-only LAYER` | with `--route-planes`: keep this layer whole | |
+| `--trust-zones all\|planes` | with `planes`, a pad on an outer pour still gets its own via to an inner plane | `all` |
+| `--guard-pours auto\|all\|none` | keep tracks from cutting through poured nets | `auto`: all but ground |
+| `--thermal pth\|roomy\|all\|none` | which poured pads keep room for thermal spokes | `pth` |
+| `--pour NET`, `--route NET` | treat a net as poured, or route it although it has a zone | |
+| `--current NET=AMPS` | widen one net's tracks; `--elec` does this better | |
+| `--pair P,N` | a differential pair. `X_P`/`X_N` and `X+`/`X-` are found by themselves | |
+| `--match NAME=NET,NET[:TOL_MM]` | match these nets' lengths | |
+| `--priority CLASS=N`, `--noisy CLASS`, `--quiet CLASS` | order of routing, and classes to keep apart | |
+
+## Tools
+
+| Tool | What it does | Needs KiCad |
+|---|---|---|
+| `tools/elec.py BOARD.wb SPEC.json --routes R.wr [--all] [--json F]` | scores a layout electrically | no |
+| `tools/elec.py ROUTED.kicad_pcb SPEC.json` | the same, from KiCad's own filled zones | yes |
+| `tools/judge.py BOARD.kicad_pcb OUT.json` | complete nets, vias, length and DRC by type, on a copy | yes |
+| `tools/bench.py` | export, route, import and DRC of several boards | yes |
+| `tools/elecbench.py` | routes and scores boards that have a spec | yes |
+| `tools/randboard.py KIND SEED DIR` | makes a random `motor`, `sensor` or `power` board with its spec | yes |
+| `tools/measure.py OUT.json -- CMD...` | time, cores and memory of any command | no |
+| `tools/elec_test.py` | checks the electrical formulas against hand calculations | no |
+| `tools/smoke.py DIR` | the test build | no |

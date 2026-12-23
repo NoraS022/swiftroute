@@ -83,4 +83,25 @@ s = {"tr": 10e-9, "dv": 10}
 close("spike, high impedance", E.spike({"z": 1e9, "c": 9e-12}, 1e-12, 0, s), 1.0, 0.01)
 close("spike, low impedance", E.spike({"z": 50, "c": 1e-13}, 1e-14, 0, s), 50 * 1e-14 * 10 / 10e-9, 0.01)
 close("shortest tree", E.tree([(0, 0), (3, 0), (3, 4)]), 7, 1e-9)
+# 10. wend's own files: copper kept from before the routing (pads without a pin) is track and via again.
+import os, tempfile
+with tempfile.TemporaryDirectory() as d:
+    um = lambda *v: " ".join(str(int(x * 1e6)) for x in v)
+    V = (1 << 29) | (1 << 30) | 15
+    open(os.path.join(d, "b.wb"), "w").write("\n".join([
+        "wend-board 1", "origin 0 0", f"area {um(0, 0, 30, 20)}", "layer F.Cu h", "layer In1.Cu v", "layer In2.Cu h", "layer B.Cu v",
+        f"class D width {um(.2)} clearance {um(.1)} via {um(.6, .3)}", "net 1 V D",
+        f"pad 1 1 {um(5, 10, .3, .3, 0, .1)} 1", "pin A.1", f"pad 1 1 {um(25, 10, .3, .3, 0, .1)} 2", "pin B.1",
+        f"pad 1 {V} {um(10, 10, 0, 0, .3, .1)} 3", f"hole {um(10, 10, .15)}",
+        f"pad 1 8 {um(15, 10, 5, 0, .1, .1)} 3", f"pad 1 {V} {um(20, 10, 0, 0, .3, .1)} 3", f"hole {um(20, 10, .15)}"]))
+    seg = lambda x1, x2: f"seg 1 F.Cu {um(x1, 10, x2, 10, .2)}"
+    open(os.path.join(d, "r.wr"), "w").write("\n".join(["wend-routes 1", seg(5, 10), seg(20, 25)]))
+    open(os.path.join(d, "cut.wr"), "w").write("\n".join(["wend-routes 1", seg(5, 10)]))
+    spec = {"nets": {"V": {"current": {"avg": 1, "max": 1, "from": ["A.1"], "to": {"B.1": 1}, "drop_mv": 100}}}}
+    R = E.analyse(os.path.join(d, "b.wb"), spec, os.path.join(d, "r.wr")); v = R["nets"]["V"]
+    assert R["open"] == [] and v["vias"] == 2, "kept copper joins the net"
+    close("length with kept copper", v["length"], 20, 1e-6)
+    barrel = E.RHO * E.load_light(os.path.join(d, "b.wb"), os.path.join(d, "r.wr")).z[-1] * 1e-3 / (math.pi * (0.3e-3 + E.PLATE) * E.PLATE)
+    close("drop over kept copper", v["dc"]["drop_mv"], 1e3 * (E.RHO * 20e-3 / (0.2e-3 * 35e-6) + 2 * barrel), 0.05)
+    assert E.analyse(os.path.join(d, "b.wb"), spec, os.path.join(d, "cut.wr"))["open"] == ["V"], "a real gap still shows"
 print("all checks passed")

@@ -21,9 +21,11 @@ A board can have every net joined, few vias and no DRC errors, and still not wor
 - `noise_mv`: what a net stands, with its impedance `z` in ohms and capacitance `c` in farads. `nh`: the inductance it stands.
 - `fast`: needs ground beside it. `bare_mm` is how far it may run without.
 
-`examples/bldc/bldc.elec.json` is a real motor controller. Its rail currents and noise limits are estimates, not measurements.
+`examples/bldc/bldc.elec.json` is a real motor controller, and `examples/agentbud/` a small wearable computer, with a page on where each figure comes from. The currents of their rails and their noise limits are estimates, not measurements.
 
 ## Measuring: `tools/elec.py ROUTED.kicad_pcb SPEC.json`
+
+Or, without KiCad, `tools/elec.py BOARD.wb SPEC.json --routes ROUTES.wr`. That one draws the ground pours itself, approximately. Copper that was on the board before routing counts too; until 2026-12-23 it was left out here, and nets that relied on it were called open.
 
 | Figure | Method |
 |---|---|

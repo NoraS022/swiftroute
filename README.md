@@ -6,48 +6,51 @@ wend is a small PCB router with no UI. You keep designing in KiCad. wend does th
 - **Checked by a verified checker.** Clearance and connectivity are checked by `check/`, a small Rattle library whose functions carry proved contracts. The router is an untrusted heuristic: it can be clever or wrong, and only routing the checker accepts is reported clean. Hand-drawn wires and hints get no special treatment.
 - **A few candidates, not a tree of them.** `wend candidates` routes variants and keeps at most `--keep` of them. A kept variant can't be worse on every score than another, and the variants must differ from each other. The bridge can estimate RLC and coupling for each and rank them with ngspice.
 
+## Documentation
+
+| Read | For |
+|---|---|
+| [docs/INSTALL.md](docs/INSTALL.md) | what you need, and the two builds |
+| [docs/TUTORIAL.md](docs/TUTORIAL.md) | a first board in ten minutes, without KiCad |
+| [docs/GUIDE.md](docs/GUIDE.md) | the best result on a real board, step by step |
+| [docs/ELECTRICAL.md](docs/ELECTRICAL.md) | currents, noise and heat: the spec, the measurements, the method |
+| [docs/AGENTS.md](docs/AGENTS.md) | look at a board and edit it without KiCad: pictures and bulk edits |
+| [docs/COMMANDS.md](docs/COMMANDS.md) | every command, option and exit status |
+| [docs/FORMATS.md](docs/FORMATS.md) | every file format and hint |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | when something goes wrong |
+| [docs/DESIGN.md](docs/DESIGN.md) | the algorithms, the research, and what exactly is verified |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | results, also against Freerouting |
+
 ```
-bridge/kicad_bridge.py   KiCad ⇄ wend: export, import, DRC, SPICE estimates (Python, pcbnew)
-check/                   the verified checker (Rattle .rt, specs and proofs in AnTT)
-wend/                    the router (Rattle's Rust dialect, .rs: safe by proof, no contracts)
-skill/SKILL.md           how an agent runs the pause → hints → resume loop
-docs/GUIDE.md            how to get the best results, step by step
-docs/AGENTS.md           look at a board and edit it without KiCad: pictures, bulk edits
-docs/ELECTRICAL.md       currents, noise, heat: the spec, the measurements, the method
-docs/FORMATS.md          every file format and hint
-docs/DESIGN.md           algorithms, research, and what exactly is verified
-tools/smoke.py           builds the router with plain rustc for quick tests (contracts stripped)
+bridge/    KiCad to wend and back: export, import, DRC, SPICE estimates (Python, pcbnew)
+check/     the verified checker (Rattle .rt, specs and proofs in AnTT)
+wend/      the router and the agent's desk (Rattle's Rust dialect: safe by proof, no contracts)
+tools/     electrical scores, benchmarks, random boards, the test build
+examples/  a tiny board, and electrical specs of two real ones
+skill/     teaches an agent the whole loop (Claude Code)
 ```
 
 ## Quick start
 
 ```bash
-B=bridge/kicad_bridge.py
-cp my.kicad_pcb work/board.kicad_pcb && cp my.kicad_pro work/board.kicad_pro
-python3 $B export work/board.kicad_pcb work/board.wb
-wend route work/board.wb --out work/r1          # exit 3: paused, see work/r1/ask.md
-wend resume work/r1/state.ws --hints hints.txt --out work/r2
-python3 $B import work/board.kicad_pcb work/r2/routes.wr work/routed.kicad_pcb --map work/board.wb.json
-python3 $B drc work/routed.kicad_pcb
+python3 tools/smoke.py build && export PATH="$PWD/build/target/release:$PATH"     # the unverified test build
+wend route examples/tiny.wb --out /tmp/tiny                                      # does it work?
+
+B="python3 $PWD/bridge/kicad_bridge.py"
+mkdir work && cp my.kicad_pcb work/board.kicad_pcb && cp my.kicad_pro work/board.kicad_pro
+cd work
+$B export board.kicad_pcb board.wb
+wend route board.wb --out r --pause never                                        # exit 4: a few nets left
+wend look board.wb r/routes.wr                                                   # which ones?
+$B import board.kicad_pcb r/routes.wr routed.kicad_pcb --map board.wb.json
+cp board.kicad_pro routed.kicad_pro && $B drc routed.kicad_pcb
 ```
 
-## Building
-
-The real build is Rattle under Bazel. Every proof must check, or the build fails:
-
-```bash
-bazel build //check:wend_check //wend:wend      # proved
-bazel run //wend:wend -- help
-bazel build //wend:wend_fast                    # same code, proofs not checked, whole-program O3
-```
-
-This needs the Rattle toolchain at `../rattle/rattle` (see `MODULE.bazel`), built from source with its `bootstrap.sh`.
-
-For quick tests without Rattle, `python3 tools/smoke.py DIR` strips the contract lines and builds the same sources with rustc. That binary is **not** verified. Use it to develop the heuristics, not to sign off a board.
+For a board that carries real current, write an electrical spec first ([docs/GUIDE.md](docs/GUIDE.md)).
 
 ## Status
 
-See `docs/BENCHMARK.md`. In short, on the rustc test build:
+An experiment that works, by one author, not yet used for a board that was made. In short, on the test build (more in [docs/BENCHMARK.md](docs/BENCHMARK.md)):
 
 | Board | Nets complete | Vias | Time, one thread | KiCad DRC errors |
 |---|---|---|---|---|
@@ -57,6 +60,12 @@ See `docs/BENCHMARK.md`. In short, on the rustc test build:
 | BLDC, seed 4, finished at the desk | **112 of 112** | 155 | | 0 |
 | 12 random boards with electrical specs | all | | 5 to 38 s | 0 |
 
+**Complete is not the same as ready to make.** The two real boards were routed without an electrical spec. Scored against a draft spec with estimated currents, the finished Agent Bud has 50 of 155 checks over their limit, among them its core supplies ([examples/agentbud](examples/agentbud/README.md)).
+
 On the 80 BLDC nets that Freerouting 2.4.1 also finished, wend used 86 vias and Freerouting 116.
 
 **The code since v0.2.0 has not been through the Rattle build**, so for it only the checker's own proofs stand. The Rattle build passed on 2026-12-20: `bazel build //check:wend_check //wend:wend` proves the checker's contracts and that the router has no undefined behaviour. The result is `bazel-bin/wend/wend`, 727 KB. The results above came from the `tools/smoke.py` build. The proved binary gives byte-identical routes on BLDC, in the same time and memory. Breaking `touch` or `reach` on purpose makes the build refuse them.
+
+## License
+
+Not chosen yet. Until there is a `LICENSE` file, all rights are reserved. What wend builds on is in [THIRD_PARTY.md](THIRD_PARTY.md).

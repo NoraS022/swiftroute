@@ -300,4 +300,6 @@ Not done yet: BLDC with the spec, Freerouting on the random boards, and the Ratt
 
 85 of Agent Bud's 652 vias joined nothing that wasn't joined without them. `tidy *` removes them on nets that carry no current by the spec. The router now prunes such copper itself; that has only been tested on boards where there was none.
 
+**Electrically it isn't ready.** Scored afterwards against a draft spec (`examples/agentbud`, all currents estimated), this layout has 50 of 155 checks over their limit. The router's own version had 54 of 151, with 5 nets open. `tidy`, run without a spec, raised the estimated heating of VDD_0V9 from 59 to 105 K and of VDD_CPU from 44 to 102 K; the limit is 10 K.
+
 Cost on these boards: `look` 25 to 30 ms and 12 MB, `verify` 0.1 to 0.5 s and 12 MB, `edit` without `auto` 10 to 100 ms. Twelve edits to one file at the same moment took 115 ms and all went in. `elec.py --routes`, without KiCad, agrees with the KiCad version within 0.05 of a limit on all 160 checks of two boards, in a third of the memory.

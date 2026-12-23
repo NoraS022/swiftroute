@@ -1,6 +1,6 @@
 # Getting the best results from wend
 
-From a placed KiCad board to a routed one. The steps are in order of how much they matter.
+From a placed KiCad board to a routed one. New here? Start with [TUTORIAL.md](TUTORIAL.md). The steps are in order of how much they matter.
 
 ```bash
 W=~/wend;  B="python3 $W/bridge/kicad_bridge.py"
@@ -49,6 +49,8 @@ Say which numbers are guesses. A wrong spec gives a confident wrong layout.
 ## 3 and 4. Finish
 
 A few nets left open is normal on a dense board. **Don't rerun everything for them**: `wend edit` closes them in seconds, and leaves the rest alone. Begin with `auto * push=5` and `tidy *`. For what resists, follow AGENTS.md: ask for the ways out, write a dozen rival plans, let `--rivals` pick. On Agent Bud this closed the last 5 of 131 nets and took the vias from 652 to 579.
+
+**Give the board its electrical spec before `tidy *`.** `tidy` removes copper that isn't needed to join a net. It leaves alone the nets that the spec (`export --elec`) gives a current, but without a spec it can't tell a useful parallel track from a useless one. Agent Bud was tidied without one, and the estimated heating of its two core supplies about doubled.
 
 ## 5. Judge it electrically
 
