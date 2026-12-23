@@ -9,6 +9,7 @@ A small trusted core judges the result, and a larger untrusted program does the 
 | `check/` | **Yes**, so it is small and exact | Clearance, placement and connectivity of a set of copper pieces |
 | `wend/` | No, except where noted below | Routing, hints, candidates, files |
 | `bridge/` | Yes | KiCad geometry to rounded rectangles, and back |
+| `wend/src/dsn.rs` | Yes | Specctra DSN geometry to rounded rectangles, and back |
 | KiCad DRC | Independent second opinion | Run after import |
 
 ## What the checker guarantees

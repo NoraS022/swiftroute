@@ -7,6 +7,7 @@ wend is plain Rust with no libraries beyond the standard one. It is developed on
 | For | Install |
 |---|---|
 | The router and the desk (`wend`) | Rust with `cargo`, edition 2024 (1.85 or later) |
+| Boards from other programs, as Specctra DSN | nothing more |
 | Going to and from KiCad (`bridge/kicad_bridge.py`) | KiCad with its Python module, `pcbnew`, and `kicad-cli` |
 | Electrical scores (`tools/elec.py`) | Python 3 and NumPy |
 | SPICE estimates (`spice-eval`), optional | `ngspice` |

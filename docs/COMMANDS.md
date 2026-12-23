@@ -1,6 +1,6 @@
 # Commands
 
-`wend` needs no KiCad. The bridge does. Files are described in [FORMATS.md](FORMATS.md).
+`wend` needs no KiCad, and reads Specctra DSN by itself. The bridge needs KiCad. Files are described in [FORMATS.md](FORMATS.md).
 
 ## Exit status of `wend`
 
@@ -17,7 +17,7 @@
 ## Routing
 
 ```
-wend route BOARD.wb [--out DIR] [--hints FILE] [--pause stuck|always|never] [--tries N] [--set KEY=N]...
+wend route BOARD.wb|BOARD.dsn [--out DIR] [--hints FILE] [--pause stuck|always|never] [--tries N] [--set KEY=N]...
 wend resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
 wend candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
 ```
@@ -50,6 +50,16 @@ They are tuned together. Change one only against a measurement.
 | `shake`, `shake_victims` | 4, 3 | rounds of group moves that save vias (0 is off), and nets moved together |
 | `noise_cost`, `room_cost` | 100, 100 | weight of the electrical spec's noise, and of room for wide tracks |
 | `incremental` | 1 | reroute only the wires that clash; 0 reroutes the whole net |
+
+## Specctra DSN and SES
+
+```
+wend import BOARD.dsn [BOARD.wb] [--keep pours|all|none] [--edge MM] [--pitch MM] [--hole-clearance MM]
+            [--route-planes [--plane-only LAYER]...] [--trust-zones all|planes] [--thermal pth|none] [--guard-pours auto|none]
+wend ses BOARD.wb ROUTES.wr [OUT.ses]
+```
+
+`route` takes the same options when it is given a `.dsn`, and then also writes `routes.ses`. So do `resume` and `candidates` for a board that came from one. Explained in [DSN.md](DSN.md).
 
 ## Looking and editing
 

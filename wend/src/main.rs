@@ -9,6 +9,7 @@
 mod ask;
 mod board;
 mod desk;
+mod dsn;
 mod elec;
 mod export;
 mod grid;
@@ -28,12 +29,19 @@ const HELP: &str = "wend: a small PCB router for agents, with a separate checker
 
   wend route BOARD.wb [--out DIR] [--hints FILE] [--pause stuck|always|never] [--set KEY=N]...
                    [--tries N]     N seeds at once on N threads; keeps the best
+                   A Specctra BOARD.dsn works too, with import's options; DIR then also gets routes.ses
   wend resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
   wend candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
   wend check STATE.ws              the checker's verdict, recomputed
   wend show STATE.ws [--layer L] [--box i0,j0 i1,j1] [--net NET]
   wend export STATE.ws             routes for KiCad, to standard output
   wend metrics STATE.ws            lengths, vias, couplings, to standard output
+
+Any PCB program that writes Specctra DSN and reads SES (docs/DSN.md):
+  wend import BOARD.dsn [BOARD.wb] [--keep pours|all|none] [--edge MM] [--pitch MM] [--hole-clearance MM]
+              [--route-planes [--plane-only LAYER]...] [--trust-zones all|planes] [--thermal pth|none]
+              [--guard-pours auto|none]
+  wend ses BOARD.wb ROUTES.wr [OUT.ses]      after changing routes with `wend edit`
 
 Writes into DIR (default `out`): state.ws, routes.wr, metrics.txt, report.txt, and ask.md
 when it pauses. Exit 0 done; 3 paused (read DIR/ask.md, write hints, resume); 4 done with
@@ -481,7 +489,7 @@ fn verdict_line(r: &Router, v: &verify::Verdict) -> String {
         v.items
     );
     if v.fanned > 0 {
-        s.push_str(&format!(" (of which {} by vias to their zone: KiCad's fill makes the rest)", v.fanned));
+        s.push_str(&format!(" (of which {} by vias to their zone, whose fill makes the rest)", v.fanned));
     }
     s
 }
@@ -492,6 +500,9 @@ fn write_outputs(r: &Router, out: &Outcome, dir: &str, problems: &Vec<usize>, wh
     let vl = verdict_line(r, &out.verdict);
     state::save(r, &st, &vl)?;
     text::write(&path(dir, "routes.wr"), &r.export())?;
+    if dsn::has_map(&r.b.path) {
+        dsn::session(&r.b.path, &path(dir, "routes.wr"), &path(dir, "routes.ses"))?;
+    }
     text::write(&path(dir, "metrics.txt"), &r.metrics())?;
     let mut rep = String::new();
     rep.push_str(&format!("verdict {}\n", vl));
@@ -875,15 +886,56 @@ fn main_inner(args: Vec<String>) -> Result<i32, String> {
     if let Some(done) = desk::main(&args) {
         return done;
     }
-    let o = options(&args)?;
+    // Import's options come out first: `--keep` means something else to `candidates`.
+    let mut args = args;
+    let mut from = dsn::Options::new();
+    let design = args.get(2).is_some_and(|a| ends_with(a, ".dsn") || ends_with(a, ".DSN"));
+    if design {
+        let mut k = 3;
+        while k < args.len() {
+            let n = from.take(&args, k)?;
+            if n == 0 {
+                k += 1;
+            } else {
+                args.drain(k..k + n);
+            }
+        }
+    }
+    let mut o = options(&args)?;
     if o.words.is_empty() || text::same(&o.words[0], "help") {
         print!("{}", HELP);
         return Ok(DONE);
     }
     let cmd = o.words[0].clone();
-    if text::same(&cmd, "route") {
+    if text::same(&cmd, "import") {
+        if !design {
+            return Err(String::from("import needs a Specctra .dsn file"));
+        }
+        let to = match o.words.get(2) {
+            Some(t) => t.clone(),
+            None => format!("{}.wb", &o.words[1][..o.words[1].len() - 4]),
+        };
+        print!("{}", dsn::import(&o.words[1], &to, &from)?);
+        Ok(DONE)
+    } else if text::same(&cmd, "ses") {
+        if o.words.len() < 3 {
+            return Err(String::from("ses needs a board and its routes: wend ses BOARD.wb ROUTES.wr [OUT.ses]"));
+        }
+        let to = match o.words.get(3) {
+            Some(t) => t.clone(),
+            None => format!("{}.ses", o.words[2].strip_suffix(".wr").unwrap_or(&o.words[2])),
+        };
+        println!("{}", dsn::session(&o.words[1], &o.words[2], &to)?);
+        Ok(DONE)
+    } else if text::same(&cmd, "route") {
         if o.words.len() < 2 {
             return Err(String::from("route needs a board file"));
+        }
+        if design {
+            make_dir(&o.out)?;
+            let to = path(&o.out, "board.wb");
+            print!("{}", dsn::import(&o.words[1], &to, &from)?);
+            o.words[1] = to;
         }
         if o.tries > 1 {
             return route_tries(&o);

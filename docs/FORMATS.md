@@ -5,6 +5,9 @@ Every file is line-based text. Words are separated by spaces, and `#` starts a c
 | File | Written by | Read by |
 |---|---|---|
 | `BOARD.wb` and `BOARD.wb.json` | `kicad_bridge.py export` | `wend route`, `kicad_bridge.py import/spice` |
+| `BOARD.dsn` | your PCB program | `wend import`, `wend route` |
+| `BOARD.wb.map` | `wend import` | `wend ses`, `route`, `resume`: names, units, vias, placement and kept copper for the way back |
+| `OUT/routes.ses` | `wend`, if the board came from a `.dsn` | your PCB program |
 | `OUT/state.ws` | `wend` | `wend resume`, `show`, `check`, `export`, `metrics` |
 | `OUT/routes.wr` | `wend` | `kicad_bridge.py import` |
 | `OUT/metrics.txt` | `wend` | people, `kicad_bridge.py spice`, `spice-eval` |

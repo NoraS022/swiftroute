@@ -301,3 +301,17 @@ Not done yet: BLDC with the spec, and Freerouting on the random boards.
 **Electrically it isn't ready.** Scored afterwards against a draft spec (`examples/agentbud`, all currents estimated), this layout has 50 of 155 checks over their limit. The router's own version had 54 of 151, with 5 nets open. `tidy`, run without a spec, raised the estimated heating of VDD_0V9 from 59 to 105 K and of VDD_CPU from 44 to 102 K; the limit is 10 K.
 
 Cost on these boards: `look` 25 to 30 ms and 12 MB, `verify` 0.1 to 0.5 s and 12 MB, `edit` without `auto` 10 to 100 ms. Twelve edits to one file at the same moment took 115 ms and all went in. `elec.py --routes`, without KiCad, agrees with the KiCad version within 0.05 of a limit on all 160 checks of two boards, in a third of the memory.
+
+## Through Specctra DSN, 2026-12-23
+
+The same boards, but read from KiCad's DSN export by wend itself and sent back as a session, which KiCad's own importer read. Seed 1 unless it says otherwise.
+
+| Board | Nets routed | Vias | Time | Too close, by KiCad's exact shapes |
+|---|---|---|---|---|
+| BLDC v3, `--edge 0.4 --route-planes --plane-only In1.Cu` | 102 of 103 | 154 | about 80 s | 0 of 10,207 pairs |
+| the same, `--tries 4` | 103 of 103 | 162 | 110 s, 4 threads | not run |
+| BLDC v4-lite-a, two layers, `--edge 0.3` | 36 of 36 | 39 | a few seconds | 0 new (4 at sense ties, as in the original) |
+
+- **Reading:** all 25 DSN files at hand were read. On BLDC, 597 of 599 pads match the bridge's export within 2 nm. The other 2 are pads at odd angles, which the bridge takes as boxes and the DSN reader follows. On Agent Bud all 783 match within 1 um. No wrong net, layer or clearance.
+- **Writing:** every routed track and via arrived in KiCad exactly, and no part moved.
+- **Not run:** KiCad's full DRC on these boards. The check above covers clearances, hole distances, keepouts and the board's edge. After filling the pours, the only open connections were the net wend reported on BLDC, and one ground pad on a cut-off piece of pour on the two-layer board.

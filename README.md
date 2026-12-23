@@ -1,8 +1,8 @@
 # wend
 
-wend is a small PCB router with no UI. You keep designing in KiCad. wend does the routing, and an LLM agent can step in where rules alone fall short.
+wend is a small, independent PCB router with no UI. You keep designing in your PCB program. wend does the routing, and an LLM agent can step in where rules alone fall short.
 
-- **Text in, text out.** wend reads a board exported from KiCad and writes routes, metrics and a resumable state. When it gets stuck, it writes `ask.md` and exits. An agent reads that file, answers with hints (draw a wire, route through a point, avoid a box, change the order) and resumes. `skill/SKILL.md` teaches the loop.
+- **Text in, text out.** wend reads a board from KiCad, or from any program that writes Specctra DSN, and writes routes, metrics and a resumable state. When it gets stuck, it writes `ask.md` and exits. An agent reads that file, answers with hints (draw a wire, route through a point, avoid a box, change the order) and resumes. `skill/SKILL.md` teaches the loop.
 - **Judged by a separate checker.** `check/` is 200 lines of exact integer arithmetic that decide clearance and connectivity. The router can be clever or wrong: only routing the checker accepts is reported clean, and hand-drawn wires and hints get no special treatment.
 - **A few candidates, not a tree of them.** `wend candidates` routes variants and keeps at most `--keep` of them. A kept variant can't be worse on every score than another, and the variants must differ from each other. The bridge can estimate RLC and coupling for each and rank them with ngspice.
 
@@ -10,9 +10,10 @@ wend is a small PCB router with no UI. You keep designing in KiCad. wend does th
 
 | Read | For |
 |---|---|
-| [docs/INSTALL.md](docs/INSTALL.md) | what you need, and the two builds |
+| [docs/INSTALL.md](docs/INSTALL.md) | what you need, and how to build it |
 | [docs/TUTORIAL.md](docs/TUTORIAL.md) | a first board in ten minutes, without KiCad |
 | [docs/GUIDE.md](docs/GUIDE.md) | the best result on a real board, step by step |
+| [docs/DSN.md](docs/DSN.md) | boards from other PCB programs, through Specctra DSN and SES |
 | [docs/ELECTRICAL.md](docs/ELECTRICAL.md) | currents, noise and heat: the spec, the measurements, the method |
 | [docs/AGENTS.md](docs/AGENTS.md) | look at a board and edit it without KiCad: pictures and bulk edits |
 | [docs/COMMANDS.md](docs/COMMANDS.md) | every command, option and exit status |
@@ -26,7 +27,7 @@ bridge/    KiCad to wend and back: export, import, DRC, SPICE estimates (Python,
 check/     the checker, and its specification as tests
 wend/      the router and the agent's desk
 tools/     electrical scores, benchmarks, random boards
-examples/  a tiny board, and electrical specs of two real ones
+examples/  a tiny board (also as DSN), and electrical specs of two real ones
 skill/     teaches an agent the whole loop (Claude Code)
 ```
 
@@ -45,6 +46,8 @@ wend look board.wb r/routes.wr                                                  
 $B import board.kicad_pcb r/routes.wr routed.kicad_pcb --map board.wb.json
 cp board.kicad_pro routed.kicad_pro && $B drc routed.kicad_pcb
 ```
+
+With another PCB program, or without KiCad's Python: `wend route board.dsn --out r`, then import `r/routes.ses` ([docs/DSN.md](docs/DSN.md)).
 
 For a board that carries real current, write an electrical spec first ([docs/GUIDE.md](docs/GUIDE.md)).
 

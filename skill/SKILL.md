@@ -19,6 +19,8 @@ KiCad board ──export──► board.wb ──wend route──► routes ─�
 
 Paths: `W=~/wend` (the project), `B=$W/bridge/kicad_bridge.py`. `wend` is `$W/target/release/wend`; build it with `cargo build --release` in `$W` if it isn't there (4 seconds).
 
+**Not a KiCad board?** wend reads Specctra DSN itself: `wend route board.dsn --out r --pause never --edge MM`, then the user imports `r/routes.ses`. After desk edits, `wend ses board.wb routes.wr out.ses`. See `$W/docs/DSN.md`; ask for the board's copper-to-edge rule, which DSN lacks.
+
 **Never write to the user's board.** Copy the `.kicad_pcb` and its `.kicad_pro` into a work directory, which must hold the `.kicad_pro` because net classes live there. Import into a new file. Tell the user where it is and let them decide whether to merge it.
 
 ## 1. Export

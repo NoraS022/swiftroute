@@ -1,0 +1,60 @@
+(PCB "tiny board"
+  (parser
+    (string_quote ")
+    (space_in_quoted_tokens on)
+    (host_cad "an example, not from KiCad")
+    (host_version 1)
+  )
+  (resolution mil 100)
+  (structure
+    (boundary (rect pcb 0 0 1200 800))
+    (layer "Top Layer" (type signal) (direction horizontal))
+    (layer Ground (type power) (use_net GND))
+    (layer "Inner 2" (type signal) (direction vertical))
+    (layer "Bottom Layer" (type signal) (direction horizontal))
+    (keepout hole (circle signal 100 600 700))
+    (wire_keepout "no tracks" (rect "Top Layer" 560 300 640 420))
+    (via VIA24)
+    (rule (width 8) (clearance 7) (clearance 10 (type wire_via)))
+  )
+  (placement
+    (component SO4
+      (place U1 200 400 front 0 (PN logic))
+      (place U2 1000 400 back 90 (PN logic))
+    )
+    (component HDR (place "J 1" 600 120 front 30))
+    (component R (place R1 420 600 front 45) (place R9))
+  )
+  (library
+    (image SO4
+      (outline (path signal 5 -60 -60 60 -60 60 60 -60 60 -60 -60))
+      (pin RECT60x25 1 -80 25)
+      (pin RECT60x25 2 -80 -25)
+      (pin RECT60x25 3 80 -25)
+      (pin (rotate 180) RECT60x25 4 80 25)
+    )
+    (image HDR (pin ROUND60 1 -100 0) (pin ROUND60 2 0 0) (pin ROUND60 3 100 0))
+    (image R (pin OCT 1 -40 0) (pin OCT 2 40 0))
+    (padstack RECT60x25 (shape (rect "Top Layer" -30 -12.5 30 12.5)) (attach off))
+    (padstack OCT (shape (polygon "Top Layer" 0 -20 -10 -10 -20 10 -20 20 -10 20 10 10 20 -10 20 -20 10)) (attach off))
+    (padstack ROUND60
+      (shape (circle "Top Layer" 60)) (shape (circle Ground 60))
+      (shape (circle "Inner 2" 60)) (shape (circle "Bottom Layer" 60))
+      (hole 35)
+    )
+    (padstack VIA24
+      (shape (circle "Top Layer" 24)) (shape (circle Ground 24))
+      (shape (circle "Inner 2" 24)) (shape (circle "Bottom Layer" 24))
+    )
+  )
+  (network
+    (net GND (pins U1-2 "U2"-"2" "J 1"-1))
+    (net "DATA IN" (pins U1-1 "U2"-"1" R1-1))
+    (net CLK (pins U1-3 U2-3 "J 1"-2))
+    (net VCC (pins U1-4 U2-4 "J 1"-3 R1-2) (rule (width 16)))
+    (class fast CLK (rule (width 10)) (circuit (use_via VIA24)))
+  )
+  (wiring
+    (wire (path "Bottom Layer" 16 600 40 1100 40) (net VCC) (type protect))
+  )
+)
