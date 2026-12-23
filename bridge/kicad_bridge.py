@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 nora. This file only; the rest of wend is under LICENSE.
 """KiCad <-> wend. Uses KiCad's own Python module (pcbnew), so run it with the Python that KiCad
 ships with or links against.
 

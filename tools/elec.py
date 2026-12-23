@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 nora. This file only; the rest of wend is under LICENSE.
 """Electrical figures of a routed board, against what its circuit needs.
 
     elec.py BOARD.kicad_pcb SPEC.json [--json OUT.json] [--all]

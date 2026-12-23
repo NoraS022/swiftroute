@@ -68,4 +68,8 @@ On the 80 BLDC nets that Freerouting 2.4.1 also finished, wend used 86 vias and 
 
 ## License
 
-Not chosen yet. Until there is a `LICENSE` file, all rights are reserved. What wend builds on is in [THIRD_PARTY.md](THIRD_PARTY.md).
+- **wend** is free to use, change and share, commercially too, under the [wend Small Company License](LICENSE). The exception is use for the benefit of a company with 20 or more people, or 2,000,000 USD or more in yearly revenue: that needs a separate license, so ask first. This makes wend source-available, not open source.
+- **The files that work with KiCad's Python module** are under the [GPL, version 3 or later](LICENSE-GPL-3.0.txt), because KiCad is: `bridge/kicad_bridge.py`, `tools/elec.py`, `tools/elec_test.py`, `tools/judge.py` and `tools/randboard.py`. The router doesn't link to them; they exchange text files.
+- **To ask for a separate license:** the contact address is not set yet.
+
+What wend builds on is in [THIRD_PARTY.md](THIRD_PARTY.md).

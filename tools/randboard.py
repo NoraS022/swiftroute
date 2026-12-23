@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 nora. This file only; the rest of wend is under LICENSE.
 """Random but plausible boards, with their electrical specs, to test routing on more than one design.
 
     randboard.py KIND SEED OUTDIR      writes OUTDIR/board.kicad_pcb, .kicad_pro and board.elec.json
