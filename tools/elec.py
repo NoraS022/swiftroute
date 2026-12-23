@@ -2,6 +2,7 @@
 """Electrical figures of a routed board, against what its circuit needs.
 
     elec.py BOARD.kicad_pcb SPEC.json [--json OUT.json] [--all]
+    elec.py BOARD.wb SPEC.json --routes ROUTES.wr        the same from wend's files, without KiCad
 
 SPEC says, per net, what current it carries, how fast it switches and how much noise it stands
 (docs/ELECTRICAL.md). The figures come from the board's own copper: tracks, vias, pads, filled zones.
@@ -112,6 +113,96 @@ def load(path):
     return b
 
 
+def load_light(wb, routes):
+    """The same from wend's own files, without KiCad. Ground is taken to fill its zones' layers
+    wherever other copper leaves room; other pours come from the board's guard boxes."""
+    b = Board(); b.segs, b.vias, b.pads, b.fills, b.masks = [], [], [], [], {}
+    mm = lambda v: int(v) / 1e6
+    nets, cls, zones, guards, kinds = {}, {}, [], [], []
+    b.names = []; cu = gaps = None
+    last = None; ox = oy = 0
+    for line in open(wb):
+        w = line.split()
+        if not w or w[0][0] == "#":
+            continue
+        k = w[0]
+        if k == "origin":
+            ox, oy = mm(w[1]), mm(w[2])
+        elif k == "area":
+            b.x0, b.y0, b.x1, b.y1 = ox - 0.5, oy - 0.5, ox + mm(w[1]) + mm(w[3]) + 0.5, oy + mm(w[2]) + mm(w[4]) + 0.5
+            area = [ox + mm(w[1]), oy + mm(w[2]), ox + mm(w[3]), oy + mm(w[4])]
+        elif k == "layer":
+            b.names.append(w[1])
+        elif k == "class":
+            cls[w[1]] = mm(w[5])
+        elif k == "net":
+            nets[w[1]] = w[2]; kinds.append((w[2], w[3]))
+        elif k == "fill":
+            zones.append((w[1], w[2]))
+        elif k == "copper":
+            cu = [mm(v) for v in w[1:]]
+        elif k == "gaps":
+            gaps = [mm(v) for v in w[1:]]
+        elif k in ("pad", "item"):
+            net = nets.get(w[1], ""); bits = int(w[2]); x, y, hw, hh, r = (mm(v) for v in w[3:8]); x += ox; y += oy
+            ls = [l for l in range(len(b.names)) if bits >> l & 1]
+            c = r * 0.29                       # a rounded corner as one cut
+            X, Y = hw + r, hh + r
+            pts = [(x - X, y - Y + c), (x - X + c, y - Y), (x + X - c, y - Y), (x + X, y - Y + c), (x + X, y + Y - c), (x + X - c, y + Y), (x - X + c, y + Y), (x - X, y + Y - c)]
+            last = dict(net=net, name="", x=x, y=y, layers=ls, pts=pts, drill=0.0, clr=mm(w[8]), pad=k == "pad")
+            if ls:
+                b.pads.append(last)
+        elif k == "pin" and last:
+            last["name"] = w[1]
+        elif k == "hole":
+            x, y = ox + mm(w[1]), oy + mm(w[2])
+            for p in b.pads:
+                if abs(p["x"] - x) < 0.01 and abs(p["y"] - y) < 0.01:
+                    p["drill"] = 2 * mm(w[3])
+        elif k == "guard" and len(w) > 6:
+            guards.append((nets[w[6]], int(w[1]), *(mm(v) for v in w[2:6])))
+    n = len(b.names); b.nl = n
+    b.cu = cu or [0.035] + [0.0175] * (n - 2) + [0.035]
+    b.below = (gaps or ([0.2104, 1.065, 0.2104] if n == 4 else [1.5 / max(1, n - 1)] * (n - 1))) + [0]; b.er = [4.4] * n
+    b.z = [0.0]
+    for l in range(n - 1):
+        b.z.append(b.z[-1] + b.below[l] + (b.cu[l] + b.cu[l + 1]) / 2)
+    for line in open(routes):
+        w = line.split()
+        if w and w[0] == "seg":
+            b.segs.append((nets[w[1]], b.names.index(w[2]), *(int(v) / 1e6 for v in w[3:8])))
+        elif w and w[0] == "via":
+            b.vias.append((nets[w[1]], *(int(v) / 1e6 for v in w[2:6])))
+    box = lambda x, y, hw, hh: [np.array([(x - hw, y - hh), (x + hw, y - hh), (x + hw, y + hh), (x - hw, y + hh)])]
+    for net, bits, x, y, hw, hh in guards:
+        for l in range(n):
+            if bits >> l & 1:
+                m = b.masks.setdefault((net, l), grid(b, RASTER)); paint(m, b, RASTER, box(ox + x, oy + y, hw + 1e-3, hh + 1e-3))
+    clr = dict((n, cls.get(c, 0.15)) for n, c in kinds)
+    known = {z[0] for z in zones}
+    for net in known - {g[0] for g in guards}:
+        for l in range(n):
+            if (net, b.names[l]) not in zones:
+                continue
+            m = grid(b, RASTER); paint(m, b, RASTER, box((area[0] + area[2]) / 2, (area[1] + area[3]) / 2, (area[2] - area[0]) / 2, (area[3] - area[1]) / 2))
+            cut = grid(b, RASTER)
+            for p in b.pads:
+                if p["net"] != net and (l in p["layers"] or p["drill"]):
+                    P = np.array(p["pts"]); g = max(p["clr"], clr.get(net, 0.15)); c = P.mean(axis=0)
+                    paint(cut, b, RASTER, [c + (P - c) * (1 + g / np.maximum(np.abs(P - c).max(axis=0), 1e-6))])
+            for s in b.segs:
+                if s[0] != net and s[1] == l:
+                    stroke(cut, b, RASTER, *s[2:6], s[6] + 2 * max(clr.get(s[0], 0.15), clr.get(net, 0.15)))
+            for v in b.vias:
+                if v[0] != net:
+                    stroke(cut, b, RASTER, v[1], v[2], v[1], v[2], v[3] + 2 * max(clr.get(v[0], 0.15), clr.get(net, 0.15)))
+            for (other, k), q in b.masks.items():
+                if k == l:
+                    cut |= q
+            b.masks[(net, l)] = m & ~cut
+    return b
+
+
 # ---- rasters
 
 def paint(mask, b, g, rings):
@@ -161,6 +252,8 @@ def ground_masks(b, gnd):
         for net, k, x1, y1, x2, y2, w in b.segs:
             if net == gnd and k == l:
                 stroke(m, b, RASTER, x1, y1, x2, y2, w)
+        if (gnd, l) in getattr(b, "masks", {}):
+            m |= b.masks[(gnd, l)]
         out.append(m)
     return out
 
@@ -323,6 +416,9 @@ def poured_network(b, net, pads):
         for nn, k, rings in b.fills:
             if nn == net and k == l:
                 paint(m, b, G, rings)
+        q = getattr(b, "masks", {}).get((net, l))
+        if q is not None:
+            q = q[::2, ::2]; m[:q.shape[0], :q.shape[1]] |= q[:m.shape[0], :m.shape[1]]
         for s in b.segs:
             if s[0] == net and s[1] == l:
                 stroke(m, b, G, *s[2:7])
@@ -373,13 +469,17 @@ def ipc2221_rise(i, area_m2, inner):
     return (abs(i) / ((0.024 if inner else 0.048) * a ** 0.725)) ** (1 / 0.44) if a > 0 else 0.0
 
 
+def is_poured(b, net):
+    return any(f[0] == net for f in b.fills) or any(k[0] == net for k in getattr(b, "masks", {}))
+
+
 def dc(b, net, spec):
-    pads = [p for p in b.pads if p["net"] == net]
+    pads = [p for p in b.pads if p["net"] == net and p.get("pad", True)]
     imax = spec.get("max", spec["avg"]); iavg = spec["avg"]
     inj = currents(spec, pads, 1.0)
     if inj is None:
         return {"open": False, "error": "source or load pads not found"}
-    poured = any(f[0] == net for f in b.fills)
+    poured = is_poured(b, net)
     if poured:
         n, I, J, R, pad_node = poured_network(b, net, pads)
     else:
@@ -457,6 +557,15 @@ def samples(b, net, fills=True):
                     k = max(1, int(round(L / STEP))); t = (np.arange(k) + 0.5) / k
                     P.append(np.c_[x1 + t * (x2 - x1), y1 + t * (y2 - y1), np.full(k, l), np.full(k, L / k),
                                    np.full(k, (x2 - x1) / L), np.full(k, (y2 - y1) / L), np.zeros(k), np.full(k, wide)])
+    for l in range(b.nl) if fills else []:
+        m = getattr(b, "masks", {}).get((net, l))
+        if m is None or not m.any():
+            continue
+        # The cells along a pour's edge, each with the way the edge runs there.
+        q = np.pad(m, 1); gx = q[1:-1, 2:].astype(int) - q[1:-1, :-2]; gy = q[2:, 1:-1].astype(int) - q[:-2, 1:-1]
+        j, i = np.nonzero(m & ((gx != 0) | (gy != 0))); u, v = -gy[j, i], gx[j, i]; h = np.hypot(u, v)
+        k = np.full(len(i), 1.0); wide = 2 * m.sum() * RASTER / max(1, len(i))
+        P.append(np.c_[b.x0 + i * RASTER, b.y0 + j * RASTER, k * l, k * RASTER, u / h, v / h, k * 0, k * wide])
     return np.concatenate(P) if P else np.zeros((0, 8))
 
 
@@ -600,10 +709,10 @@ def expand(spec, names):
     return out
 
 
-def analyse(path, spec):
-    b = load(path)
+def analyse(path, spec, routes=None):
+    b = load_light(path, routes) if routes else load(path)
     gname = spec.get("ground", "GND")
-    names = sorted({p["net"] for p in b.pads})
+    names = sorted({p["net"] for p in b.pads if p.get("pad", True)})
     S = expand(spec, names)
     gnd = ground_masks(b, gname)
     lim = {"drop_mv": None, "heat_k": spec.get("heat_k", 10), "via_k": spec.get("via_k", 10)}
@@ -628,11 +737,11 @@ def analyse(path, spec):
     for n in names:
         if not n or n == gname:
             continue
-        pads = [p for p in b.pads if p["net"] == n]
+        pads = [p for p in b.pads if p["net"] == n and p.get("pad", True)]
         if len(pads) < 2:
             continue
         s = S.get(n, {})
-        poured = any(f[0] == n for f in b.fills)
+        poured = is_poured(b, n)
         segs = [q for q in b.segs if q[0] == n]; vias = [v for v in b.vias if v[0] == n]
         r = dict(length=round(sum(math.hypot(q[4] - q[2], q[5] - q[3]) for q in segs), 2), vias=len(vias),
                  layers={b.names[l]: round(sum(math.hypot(q[4] - q[2], q[5] - q[3]) for q in segs if q[1] == l), 1) for l in sorted({q[1] for q in segs})})
@@ -723,9 +832,9 @@ def show(R, every=False):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("board"); ap.add_argument("spec"); ap.add_argument("--json"); ap.add_argument("--all", action="store_true")
+    ap.add_argument("board"); ap.add_argument("spec"); ap.add_argument("--json"); ap.add_argument("--routes", help="with a .wb as BOARD: its routes, no KiCad needed"); ap.add_argument("--all", action="store_true")
     a = ap.parse_args()
-    R = analyse(a.board, json.load(open(a.spec)))
+    R = analyse(a.board, json.load(open(a.spec)), a.routes)
     if a.json:
         json.dump(R, open(a.json, "w"), indent=1)
     show(R, a.all)

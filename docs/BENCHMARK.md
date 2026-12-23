@@ -290,3 +290,14 @@ BLDC, routed **without** the spec so far (its rail currents and noise limits are
 | Freerouting, fair run | 43 of 115 | 36 | 1.12 W | nets not joined |
 
 Not done yet: BLDC with the spec, Freerouting on the random boards, and the Rattle build of the new code.
+
+## The agent's desk, 2026-12-23
+
+| Board | Router alone | Finished at the desk | Checked by |
+|---|---|---|---|
+| Agent Bud | 126 of 131 nets, 652 vias | **131 of 131, 579 vias** | wend's checker, KiCad's connectivity (0 unconnected). Full DRC not run yet |
+| BLDC, seed 4 | 111 of 112 nets, 155 vias | **112 of 112, 155 vias** | the same |
+
+85 of Agent Bud's 652 vias joined nothing that wasn't joined without them. `tidy *` removes them on nets that carry no current by the spec. The router now prunes such copper itself; that has only been tested on boards where there was none.
+
+Cost on these boards: `look` 25 to 30 ms and 12 MB, `verify` 0.1 to 0.5 s and 12 MB, `edit` without `auto` 10 to 100 ms. Twelve edits to one file at the same moment took 115 ms and all went in. `elec.py --routes`, without KiCad, agrees with the KiCad version within 0.05 of a limit on all 160 checks of two boards, in a third of the memory.

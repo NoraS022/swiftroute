@@ -8,10 +8,12 @@
 
 mod ask;
 mod board;
+mod desk;
 mod elec;
 mod export;
 mod grid;
 mod hints;
+mod plot;
 mod route;
 mod state;
 mod text;
@@ -36,6 +38,11 @@ const HELP: &str = "wend: a small PCB router for agents, with a verified checker
 Writes into DIR (default `out`): state.ws, routes.wr, metrics.txt, report.txt, and ask.md
 when it pauses. Exit 0 done; 3 paused (read DIR/ask.md, write hints, resume); 4 done with
 nets left unrouted; 2 the checker refused; 1 error.
+
+For agents, on BOARD.wb and ROUTES.wr alone (docs/AGENTS.md):
+  wend look BOARD.wb ROUTES.wr [--net N] [--box X0,Y0,X1,Y1] [--png F] [--list]
+  wend edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]]
+  wend verify BOARD.wb ROUTES.wr
 
 Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost room_cost rip_rounds rip_victims incremental local_iters via_trim trim_hist trim_wrong shake shake_victims.
 ";
@@ -347,11 +354,15 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
     let mut ripped = r.rip_repair(&order, r.p.rip_rounds, r.p.rip_victims as usize);
     report.append(&mut ripped);
     lap(&mut clock, &mut times, "rip-up");
+    let mut pruned = r.prune(&order);
+    report.append(&mut pruned);
     let mut trimmed = r.trim_vias(&order, r.p.via_trim, 3);
     report.append(&mut trimmed);
     lap(&mut clock, &mut times, "trim");
     let mut shaken = r.shake(&order, r.p.via_trim, r.p.shake, r.p.shake_victims as usize);
     report.append(&mut shaken);
+    let mut pruned = r.prune(&order);
+    report.append(&mut pruned);
     lap(&mut clock, &mut times, "shake");
     let mut groups = r.match_lengths();
     report.append(&mut groups);
@@ -861,6 +872,9 @@ fn show(o: &Options) -> Result<i32, String> {
 }
 
 fn main_inner(args: Vec<String>) -> Result<i32, String> {
+    if let Some(done) = desk::main(&args) {
+        return done;
+    }
     let o = options(&args)?;
     if o.words.is_empty() || text::same(&o.words[0], "help") {
         print!("{}", HELP);

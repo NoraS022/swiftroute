@@ -2367,6 +2367,114 @@ impl Router {
         report
     }
 
+    /// Takes away copper that leads nowhere, left when a branch was rerouted: whole wires that no
+    /// pad needs, and the loose ends of the others.
+    pub fn prune(&mut self, order: &Vec<usize>) -> Vec<String> {
+        let mut before = 0;
+        let mut after = 0;
+        for &n in order {
+            if self.nets[n].status != ROUTED || self.is_fanout(n) || self.nets[n].wires.is_empty() {
+                continue;
+            }
+            before += self.vias(n).len();
+            self.remove_claims(n);
+            let all = vec![true; self.nets[n].wires.len()];
+            let whole = self.pads_reached(n, &all);
+            let joined = self.joins_all(n);
+            loop {
+                let old = self.nets[n].wires.clone();
+                let mut gone = vec![false; old.len()];
+                let mut k = old.len();
+                while k > 0 {
+                    k -= 1;
+                    gone[k] = true;
+                    let keep = self.still_joined(n, &gone);
+                    if self.pads_reached(n, &keep) < whole {
+                        gone[k] = false;
+                    }
+                }
+                let keep = self.still_joined(n, &gone);
+                self.nets[n].wires = Vec::new();
+                let mut cut = 0;
+                let mut k = 0;
+                while k < old.len() {
+                    if keep[k] {
+                        self.nets[n].wires.push(old[k].clone());
+                    } else {
+                        cut += 1;
+                    }
+                    k += 1;
+                }
+                cut += self.trim_ends(n);
+                // Never at the cost of a pad.
+                let none = vec![false; self.nets[n].wires.len()];
+                let left = self.still_joined(n, &none);
+                if self.pads_reached(n, &left) < whole || self.joins_all(n) != joined {
+                    self.nets[n].wires = old;
+                    break;
+                }
+                if cut == 0 {
+                    break;
+                }
+            }
+            self.add_claims(n);
+            after += self.vias(n).len();
+        }
+        if after < before {
+            vec![format!("pruned {} vias on tracks that led nowhere", before - after)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Shortens each wire whose end is on no pad and on no other copper of the net.
+    fn trim_ends(&mut self, net: usize) -> usize {
+        let mut held: Vec<u32> = Vec::new();
+        for &t in &self.nets[net].terms {
+            for &c in &self.access[t].cells {
+                held.push(c);
+            }
+        }
+        for w in &self.nets[net].locked {
+            for &c in w {
+                held.push(c);
+            }
+        }
+        let mut cut = 0;
+        let mut k = 0;
+        while k < self.nets[net].wires.len() {
+            let w = self.nets[net].wires[k].clone();
+            let on = |c: u32| -> bool {
+                held.iter().any(|&h| h == c) || {
+                    let mut m = 0;
+                    let mut hit = false;
+                    while m < self.nets[net].wires.len() {
+                        if m != k && self.nets[net].wires[m].iter().any(|&d| d == c) {
+                            hit = true;
+                        }
+                        m += 1;
+                    }
+                    hit
+                }
+            };
+            let mut a = 0;
+            let mut z = w.len();
+            while z > a + 1 && !on(w[z - 1]) {
+                z -= 1;
+            }
+            while a + 1 < z && !on(w[a]) {
+                a += 1;
+            }
+            if a > 0 || z < w.len() {
+                cut += 1;
+                self.nets[net].wires[k] = w[a..z].to_vec();
+            }
+            k += 1;
+        }
+        self.nets[net].wires.retain(|w| w.len() > 1);
+        cut
+    }
+
     /// What `shake` lowers: the price of a net's copper as the search counts it, congestion
     /// aside. That is its steps, by layer and direction, plus its vias.
     fn weight(&self, net: usize) -> u64 {

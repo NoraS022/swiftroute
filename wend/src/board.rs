@@ -8,6 +8,7 @@ pub const ANY: u8 = 0;
 pub const ACROSS: u8 = 1; // prefers moves along x
 pub const DOWN: u8 = 2; // prefers moves along y
 
+#[derive(Clone)]
 pub struct Layer {
     pub name: String,
     pub dir: u8,
@@ -15,6 +16,7 @@ pub struct Layer {
     pub plane: bool,
 }
 
+#[derive(Clone)]
 pub struct Class {
     pub name: String,
     /// Track width on each layer, for impedance control.
@@ -35,6 +37,7 @@ pub struct Class {
     pub layer_cost: Vec<u32>,
 }
 
+#[derive(Clone)]
 pub struct Net {
     pub name: String,
     pub class: usize,
@@ -88,6 +91,8 @@ pub struct Board {
     /// Indexed by net id; net 0 is a placeholder for keepouts.
     pub nets: Vec<Net>,
     pub fixed: Vec<Item>,
+    /// The name of each fixed item that is a pad, such as U1.4; empty for the others.
+    pub pins: Vec<String>,
     pub terminals: Vec<Terminal>,
     pub groups: Vec<Group>,
     /// Pour guards: (layers, x, y, hw, hh) boxes where no new track may run, so that no track
@@ -103,6 +108,29 @@ pub struct Board {
 }
 
 impl Board {
+    /// The board without its copper: layers, classes, nets, noise and guards.
+    pub fn shell(&self) -> Board {
+        Board {
+            path: self.path.clone(),
+            origin: self.origin,
+            area: self.area,
+            pitch: self.pitch,
+            grid0: self.grid0,
+            hole_clearance: self.hole_clearance,
+            layers: self.layers.clone(),
+            classes: self.classes.clone(),
+            nets: self.nets.clone(),
+            fixed: Vec::new(),
+            pins: Vec::new(),
+            terminals: Vec::new(),
+            groups: Vec::new(),
+            guards: self.guards.clone(),
+            height: self.height.clone(),
+            near: self.near.clone(),
+            hums: self.hums.clone(),
+        }
+    }
+
     pub fn copper_mask(&self) -> u32 {
         (1u32 << self.layers.len()) - 1
     }
@@ -207,6 +235,7 @@ pub fn load(path: &str) -> Result<Board, String> {
         classes: Vec::new(),
         nets: Vec::new(),
         fixed: Vec::new(),
+        pins: Vec::new(),
         terminals: Vec::new(),
         groups: Vec::new(),
         guards: Vec::new(),
@@ -461,6 +490,17 @@ pub fn load(path: &str) -> Result<Board, String> {
         } else if is(w, "hum") {
             let minds = is(word(line, 6)?, "soft");
             b.hums.push((num(line, 1)? as u32, num(line, 2)?, num(line, 3)?, num(line, 4)?, num(line, 5)?, minds, num(line, 7)?));
+        } else if is(w, "copper") || is(w, "gaps") || is(w, "fill") {
+            // The stackup and the wide pours, for tools/elec.py.
+        } else if is(w, "pin") {
+            // The name of the pad on the line before.
+            let name = string(word(line, 1)?);
+            while b.pins.len() + 1 < b.fixed.len() {
+                b.pins.push(String::new());
+            }
+            if b.pins.len() < b.fixed.len() {
+                b.pins.push(name);
+            }
         } else if is(w, "guard") {
             b.guards.push((num(line, 1)? as u32, num(line, 2)?, num(line, 3)?, num(line, 4)?, num(line, 5)?));
         } else if is(w, "keepout") {
@@ -493,6 +533,9 @@ pub fn load(path: &str) -> Result<Board, String> {
     }
     if !grid_given {
         b.grid0 = (b.area.x0, b.area.y0);
+    }
+    while b.pins.len() < b.fixed.len() {
+        b.pins.push(String::new());
     }
     while b.height.len() < b.layers.len() {
         b.height.push(200_000);

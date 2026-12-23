@@ -11,6 +11,9 @@ bridge/kicad_bridge.py   KiCad ⇄ wend: export, import, DRC, SPICE estimates (P
 check/                   the verified checker (Rattle .rt, specs and proofs in AnTT)
 wend/                    the router (Rattle's Rust dialect, .rs: safe by proof, no contracts)
 skill/SKILL.md           how an agent runs the pause → hints → resume loop
+docs/GUIDE.md            how to get the best results, step by step
+docs/AGENTS.md           look at a board and edit it without KiCad: pictures, bulk edits
+docs/ELECTRICAL.md       currents, noise, heat: the spec, the measurements, the method
 docs/FORMATS.md          every file format and hint
 docs/DESIGN.md           algorithms, research, and what exactly is verified
 tools/smoke.py           builds the router with plain rustc for quick tests (contracts stripped)
@@ -46,12 +49,13 @@ For quick tests without Rattle, `python3 tools/smoke.py DIR` strips the contract
 
 See `docs/BENCHMARK.md`. In short, on the rustc test build:
 
-| Board | Nets connected | Time | Checker | KiCad DRC errors |
+| Board | Nets complete | Vias | Time, one thread | KiCad DRC errors |
 |---|---|---|---|---|
-| BLDC controller v3 (4 layers, 190 parts) | 79 of 103 | 57 s | clean | 0 |
-| Agent Bud Rev 0.2 (6 layers, 0.09 mm rules, In2 open) | 119 of 131, with GND fanned out | 4 min | clean | 0 |
-| Agent Bud, In2 kept a solid plane | 96 of 131, with GND fanned out | 7–10 min | clean | 0 |
+| BLDC controller v3 (4 layers, 190 parts), 3 of 4 seeds | 112 of 112 | 159 to 165 | 36 to 64 s | 0 |
+| Agent Bud Rev 0.2 (6 layers, 0.09 mm rules) | 126 of 131 | 652 | 10 min | 28, all starved thermals |
+| Agent Bud, finished by an agent at the desk (`docs/AGENTS.md`) | **131 of 131** | 579 | | not run yet; KiCad finds 0 unconnected |
+| 12 random boards with electrical specs | all | | 5 to 38 s | 0 |
 
-Freerouting's best on the same Agent Bud placement, from that project's notes: 1 h 52 min with 8 threads, 26 nets open, 7 DRC errors. One round of agent hints on BLDC raised it from 82 to 87 nets, on the earlier version.
+On the 80 BLDC nets that Freerouting 2.4.1 also finished, wend used 86 vias and Freerouting 116.
 
-The Rattle build passes as of 2026-12-20: `bazel build //check:wend_check //wend:wend` proves the checker's contracts and that the router has no undefined behaviour. The result is `bazel-bin/wend/wend`, 727 KB. The results above came from the `tools/smoke.py` build. The proved binary gives byte-identical routes on BLDC, in the same time and memory. Breaking `touch` or `reach` on purpose makes the build refuse them.
+**The code since v0.2.0 has not been through the Rattle build**, so for it only the checker's own proofs stand. The Rattle build passed on 2026-12-20: `bazel build //check:wend_check //wend:wend` proves the checker's contracts and that the router has no undefined behaviour. The result is `bazel-bin/wend/wend`, 727 KB. The results above came from the `tools/smoke.py` build. The proved binary gives byte-identical routes on BLDC, in the same time and memory. Breaking `touch` or `reach` on purpose makes the build refuse them.

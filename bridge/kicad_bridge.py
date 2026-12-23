@@ -496,7 +496,7 @@ def export(args):
                 plane_layers.add(k)
     inner_planes = set(plane_layers)
     if args.route_planes:
-        plane_layers = set()
+        plane_layers = {k for k, lid in enumerate(layers) if board.GetLayerName(lid) in args.plane_only}
     pours = (zoned | set(args.pour)) - set(args.route)
 
     net_names = sorted(pad_count)
@@ -565,6 +565,11 @@ def export(args):
         o.add(*words)
     for n in net_names:
         o.add("net", ids[n], safe_name(n), safe_name(net_class[n]), *(["pour"] if n in pours else []))
+    copper_mm, diel = stackup(args.board)
+    if copper_mm:
+        o.add("copper", *[int(copper_mm.get(n, 0.035) * 1e6) for n in names])
+    if len(diel) == nl - 1:
+        o.add("gaps", *[int(d[1] * 1e6) for d in diel])
     if needs:
         write_needs(o, needs, board, pads, ids, layers, pours, lx, ly, max(pitch // 2, 50_000))
     # Which layers each poured net has a zone on: a pad of it on none of them needs a via down.
@@ -580,6 +585,11 @@ def export(args):
     for n in sorted(zone_layers):
         for ln in sorted(zone_layers[n]):
             o.add("zone", safe_name(n), ln)
+    # Every zone that covers most of the board, trusted to join pads or not (for tools/elec.py).
+    wide = {(z.GetNetname(), board.GetLayerName(lid)) for z in board.Zones() if not z.GetIsRuleArea() and z.GetNetname() in ids
+            and z.GetBoundingBox().GetWidth() * z.GetBoundingBox().GetHeight() >= 0.6 * W * H for lid in z.GetLayerSet().CuStack() if lid in layers}
+    for n, ln in sorted(wide):
+        o.add("fill", safe_name(n), ln)
     pairs = [tuple(p.split(",")) for p in args.pair] or find_pairs(set(net_names))
     for p, q in pairs:
         if p in ids and q in ids:
@@ -642,9 +652,11 @@ def export(args):
                 tag = "pad"
                 extra = [island_of[id(p)]] if island_of.get(id(p)) else []
                 o.add(tag, ids[net], bits, lx(pos.x), ly(pos.y), hw, hh, r, clr, *extra)
+                o.add("pin", safe_name(f"{p.GetParentFootprint().GetReference()}.{p.GetNumber() or '?'}"))
             else:
                 # A pad on no net: copper that every net keeps clear of.
                 o.add("item", 0, bits, lx(pos.x), ly(pos.y), hw, hh, r, clr)
+                o.add("pin", safe_name(f"{p.GetParentFootprint().GetReference()}.{p.GetNumber() or '?'}"))
         if p.GetDrillSizeX() > 0:
             dr = (max(p.GetDrillSizeX(), p.GetDrillSizeY()) + 1) // 2
             o.add("hole", lx(pos.x), ly(pos.y), dr)
@@ -714,7 +726,7 @@ def export(args):
                     continue
                 for (x0, y0, x1, y1) in polygon_rects(poly, step_g):
                     cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
-                    o.add("guard", 1 << layers.index(lid), lx(cx), ly(cy), (x1 - x0 + 1) // 2, (y1 - y0 + 1) // 2)
+                    o.add("guard", 1 << layers.index(lid), lx(cx), ly(cy), (x1 - x0 + 1) // 2, (y1 - y0 + 1) // 2, ids[net])
                     count += 1
         mapping["guarded_pours"] = sorted(guarded)
         mapping["guard_items"] = count
@@ -1143,6 +1155,7 @@ def main():
     e.add_argument("--pitch", type=float)
     e.add_argument("--keep", choices=["pours", "all", "none"], default="pours")
     e.add_argument("--route-planes", action="store_true")
+    e.add_argument("--plane-only", action="append", default=[], help="with --route-planes: this layer stays a plane (vias only)")
     e.add_argument("--thermal", choices=["pth", "roomy", "all", "none"], default="pth")
     e.add_argument("--guard-pours", choices=["auto", "all", "none"], default="auto")
     e.add_argument("--trust-zones", choices=["all", "planes"], default="all")

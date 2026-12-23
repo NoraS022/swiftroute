@@ -5,6 +5,8 @@ description: Route a KiCad PCB with wend, a small verified grid router with no U
 
 # Routing with wend
 
+**Start here:** `docs/GUIDE.md` is the shortest way to a good board, with the commands in order. `docs/AGENTS.md` is the desk: `wend look` (a picture of where a net may run) and `wend edit` (many edits in one file). Use the desk to finish or improve a routed board. The pause and hints loop below is older and slower; use it to steer the router *before* a board is routed.
+
 KiCad stays the design tool: schematic, placement, net classes, zones and rule areas all live there. `wend` takes over routing only. The loop:
 
 ```
