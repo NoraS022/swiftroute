@@ -15,8 +15,10 @@
 use crate::board::Board;
 use swiftroute_check::{Item, DRILL, VIA};
 
-/// A cell that no net may use.
-pub const BLOCK: u32 = u32::MAX;
+/// Who may use a place: 0 for any net, a net's number for that net alone, or BLOCK for none. Two bytes, as the
+/// maps hold six of these for every cell and class.
+pub type Owner = u16;
+pub const BLOCK: Owner = Owner::MAX;
 
 pub struct Grid {
     pub nx: usize,
@@ -103,22 +105,22 @@ pub fn apart(e: &Item, f: &Item) -> bool {
 }
 
 /// Whether copper of `net` may sit by `f` if it clashes with it: never for a keepout or a hole.
-fn owner_after(old: u32, f: &Item, hole: bool) -> u32 {
+fn owner_after(old: Owner, f: &Item, hole: bool) -> Owner {
     if f.net == 0 || hole || old == BLOCK {
         return BLOCK;
     }
-    if old == 0 || old == f.net { f.net } else { BLOCK }
+    if old == 0 || old == f.net as Owner { f.net as Owner } else { BLOCK }
 }
 
 pub struct Maps {
     /// For each class and cell: 0 if any net may put a track's centre there, a net id if only that
     /// net may, or BLOCK.
-    pub allow: Vec<Vec<u32>>,
+    pub allow: Vec<Vec<Owner>>,
     /// For each class, cell and forward direction (E, S, SE, SW): the same for the step that leaves
     /// the cell that way. Index `cell * 4 + dir`.
-    pub step: Vec<Vec<u32>>,
+    pub step: Vec<Vec<Owner>>,
     /// The same for a via of each class, per plane cell.
-    pub via_allow: Vec<Vec<u32>>,
+    pub via_allow: Vec<Vec<Owner>>,
     /// Victims: index `2k` is a track of class k, `2k + 1` a via of class k. For a track point of
     /// class a on layer l, `claim[a][l][v]` lists the offsets where victim v's centre would clash.
     pub claim: Vec<Vec<Vec<Vec<(i32, i32)>>>>,
@@ -197,8 +199,8 @@ pub fn build(b: &Board, g: &Grid) -> Maps {
     let mut k = 0;
     while k < nc {
         let c = &b.classes[k];
-        let mut allow = vec![0u32; g.cells()];
-        let mut step = vec![0u32; g.cells() * 4];
+        let mut allow = vec![0 as Owner; g.cells()];
+        let mut step = vec![0 as Owner; g.cells() * 4];
         let mut l = 0;
         while l < g.nl {
             let r = c.width[l] / 2;
@@ -287,7 +289,7 @@ pub fn build(b: &Board, g: &Grid) -> Maps {
         let vr = c.via_d / 2;
         let vc = b.via_clearance(c.clearance, c.via_d, c.via_drill);
         let dr = c.via_drill / 2;
-        let mut via = vec![0u32; g.plane()];
+        let mut via = vec![0 as Owner; g.plane()];
         let mut j = 0;
         while j < g.ny {
             let mut i = 0;
@@ -362,14 +364,14 @@ pub fn build(b: &Board, g: &Grid) -> Maps {
 }
 
 /// One changed entry of the maps: which map (0 allow, 1 step, 2 via), class, index, old value.
-pub type Undo = Vec<(u8, usize, usize, u32)>;
+pub type Undo = Vec<(u8, usize, usize, Owner)>;
 
 /// Closes the maps around one more piece of fixed copper: a stub, chosen after they were built.
 /// What it changes is added to `undo`.
 pub fn add_fixed(maps: &mut Maps, b: &Board, g: &Grid, f: &Item, undo: &mut Undo) {
     let half = g.pitch / 2;
     let copper = b.copper_mask();
-    let mut close = |what: u8, k: usize, map: &mut Vec<u32>, at: usize| {
+    let mut close = |what: u8, k: usize, map: &mut Vec<Owner>, at: usize| {
         let new = owner_after(map[at], f, false);
         if new != map[at] {
             undo.push((what, k, at, map[at]));

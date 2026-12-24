@@ -126,7 +126,7 @@ impl Router {
                         } else if targets[p] {
                             (4, b'?')
                         } else if a != 0 && a != BLOCK {
-                            (3, upper(self.code(&mut legend, a)))
+                            (3, upper(self.code(&mut legend, a as u32)))
                         } else if a == BLOCK {
                             (2, b'#')
                         } else if load > 0 {

@@ -4,7 +4,7 @@
 //! `verify.rs` hands the result to the checker.
 
 use crate::board::{Board, ACROSS, DOWN};
-use crate::grid::{self, Grid, Maps, BLOCK};
+use crate::grid::{self, Grid, Maps, Owner, BLOCK};
 use crate::hints::Hints;
 use crate::text::Rng;
 use swiftroute_check::Item;
@@ -440,7 +440,7 @@ impl Router {
             off_lane: 0,
             drills: vec![0; plane],
             extra: vec![0; cells],
-            stamp: vec![0; cells * 2 * b_classes],
+            stamp: vec![0; cells],
             epoch: 0,
             nets,
             access: Vec::new(),
@@ -519,7 +519,7 @@ impl Router {
 
     pub fn usable(&self, net: u32, c: usize) -> bool {
         let a = self.maps.allow[self.class(net)][c];
-        a == 0 || a == net
+        a == 0 || a == net as Owner
     }
 
     /// Whether `net` may step from cell c by (di, dj) on its layer: the step's copper keeps clear of
@@ -528,7 +528,7 @@ impl Router {
         match grid::step_key(&self.g, c, di, dj) {
             Some(key) => {
                 let a = self.maps.step[self.class(net)][key];
-                a == 0 || a == net
+                a == 0 || a == net as Owner
             }
             None => false,
         }
@@ -562,7 +562,7 @@ impl Router {
 
     pub fn via_ok(&self, net: u32, plane: usize) -> bool {
         let a = self.maps.via_allow[self.class(net)][plane];
-        (a == 0 || a == net) && self.drills[plane] == 0 && self.own_drill[plane] == 0
+        (a == 0 || a == net as Owner) && self.drills[plane] == 0 && self.own_drill[plane] == 0
     }
 
     /// Hints that change the maps: blocked regions and cost regions.
@@ -790,13 +790,11 @@ impl Router {
         out
     }
 
-    fn mark(&mut self, at: i64, list: &mut Vec<u32>) {
-        if at < 0 || at as usize >= self.claims.len() {
-            return;
-        }
-        let a = at as usize;
-        if self.stamp[a] != self.epoch {
-            self.stamp[a] = self.epoch;
+    /// Claims a cell for victim map `v`, once in each epoch.
+    fn mark(&mut self, v: usize, cell: usize, list: &mut Vec<u32>) {
+        let a = v * self.g.cells() + cell;
+        if self.stamp[cell] != self.epoch {
+            self.stamp[cell] = self.epoch;
             self.claims[a] = self.claims[a].saturating_add(1);
             list.push(a as u32);
         }
@@ -842,81 +840,70 @@ impl Router {
         }
     }
 
-    pub fn add_claims(&mut self, net: usize) {
+    /// A fresh epoch for `mark`.
+    fn turn(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {
             self.epoch = 1;
-            let mut k = 0;
-            while k < self.stamp.len() {
-                self.stamp[k] = 0;
-                k += 1;
-            }
+            self.stamp.iter_mut().for_each(|s| *s = 0);
         }
+    }
+
+    pub fn add_claims(&mut self, net: usize) {
         let k = self.class(net as u32);
-        let cells = self.g.cells() as i64;
         let mut list = Vec::new();
         let touched = self.touched(net);
-        // Neighbouring cells of a wire claim nearly the same surroundings, so after a step only
-        // the offsets the last cell didn't cover are new. `edge` holds those for each direction.
-        let mut last: Option<(usize, usize, usize)> = None;
-        for &t in &touched {
-            let (i, j, l) = self.g.ijl(t as usize);
-            let mut dir = 4; // the whole disc
-            if let Some((i0, j0, l0)) = last {
-                let di = i as i64 - i0 as i64;
-                let dj = j as i64 - j0 as i64;
-                if l == l0 && di >= -1 && di <= 1 && dj >= -1 && dj <= 1 {
-                    dir = ((dj + 1) * 3 + di + 1) as usize;
-                }
-            }
-            if dir == 4 && last == Some((i, j, l)) {
-                continue;
-            }
-            last = Some((i, j, l));
-            let mut v = 0;
-            while v < self.victims {
-                let slot = ((k * self.g.nl + l) * self.victims + v) * 9 + dir;
-                let mut o = 0;
-                while o < self.edge[slot].len() {
-                    let (di, dj) = self.edge[slot][o];
-                    let ii = i as i64 + di as i64;
-                    let jj = j as i64 + dj as i64;
-                    if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
-                        let at = v as i64 * cells + self.g.at(ii as usize, jj as usize, l) as i64;
-                        self.mark(at, &mut list);
-                    }
-                    o += 1;
-                }
-                v += 1;
-            }
-        }
         let vias = self.vias(net);
-        let mut drilled = Vec::new();
-        for &p in &vias {
-            let i = p as usize % self.g.nx;
-            let j = p as usize / self.g.nx;
-            let mut l = 0;
-            while l < self.g.nl {
-                let mut v = 0;
-                while v < self.victims {
-                    let offs = self.maps.via_claim[k][l][v].clone();
-                    for &(di, dj) in &offs {
-                        let ii = i as i64 + di as i64;
-                        let jj = j as i64 + dj as i64;
-                        if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
-                            let at = v as i64 * cells + self.g.at(ii as usize, jj as usize, l) as i64;
-                            self.mark(at, &mut list);
+        let (nx, ny) = (self.g.nx as i64, self.g.ny as i64);
+        let inside = |i: i64, j: i64| i >= 0 && j >= 0 && i < nx && j < ny;
+        // One victim map after the other, so that one map of stamps does for all.
+        for v in 0..self.victims {
+            self.turn();
+            // Neighbouring cells of a wire claim nearly the same surroundings, so after a step only
+            // the offsets the last cell didn't cover are new. `edge` holds those for each direction.
+            let mut last: Option<(usize, usize, usize)> = None;
+            for &t in &touched {
+                let (i, j, l) = self.g.ijl(t as usize);
+                let mut dir = 4; // the whole disc
+                if let Some((i0, j0, l0)) = last {
+                    let di = i as i64 - i0 as i64;
+                    let dj = j as i64 - j0 as i64;
+                    if l == l0 && di >= -1 && di <= 1 && dj >= -1 && dj <= 1 {
+                        dir = ((dj + 1) * 3 + di + 1) as usize;
+                    }
+                }
+                if dir == 4 && last == Some((i, j, l)) {
+                    continue;
+                }
+                last = Some((i, j, l));
+                let slot = ((k * self.g.nl + l) * self.victims + v) * 9 + dir;
+                for o in 0..self.edge[slot].len() {
+                    let (di, dj) = self.edge[slot][o];
+                    let (ii, jj) = (i as i64 + di as i64, j as i64 + dj as i64);
+                    if inside(ii, jj) {
+                        self.mark(v, self.g.at(ii as usize, jj as usize, l), &mut list);
+                    }
+                }
+            }
+            for &p in &vias {
+                let (i, j) = (p as i64 % nx, p as i64 / nx);
+                for l in 0..self.g.nl {
+                    for o in 0..self.maps.via_claim[k][l][v].len() {
+                        let (di, dj) = self.maps.via_claim[k][l][v][o];
+                        let (ii, jj) = (i + di as i64, j + dj as i64);
+                        if inside(ii, jj) {
+                            self.mark(v, self.g.at(ii as usize, jj as usize, l), &mut list);
                         }
                     }
-                    v += 1;
                 }
-                l += 1;
             }
+        }
+        let mut drilled = Vec::new();
+        for &p in &vias {
             for &(di, dj) in &self.maps.drill_claim[k] {
-                let ii = i as i64 + di as i64;
-                let jj = j as i64 + dj as i64;
-                if ii >= 0 && jj >= 0 && (ii as usize) < self.g.nx && (jj as usize) < self.g.ny {
-                    drilled.push((jj as usize * self.g.nx + ii as usize) as u32);
+                let (ii, jj) = (p as i64 % nx + di as i64, p as i64 / nx + dj as i64);
+                if inside(ii, jj) {
+                    drilled.push((jj * nx + ii) as u32);
                 }
             }
         }
@@ -1076,6 +1063,7 @@ impl Router {
             let (i, j, l) = self.g.ijl(c);
             heap.push(far.at(i, j, l), s);
         }
+        let who = net as Owner;
         let allow = &self.maps.allow[k][..];
         let steps = &self.maps.step[k][..];
         let tracks = &self.claims[2 * k * cells..(2 * k + 1) * cells];
@@ -1131,7 +1119,7 @@ impl Router {
                     continue;
                 }
                 let a = allow[d];
-                if a != 0 && a != net {
+                if a != 0 && a != who {
                     continue;
                 }
                 // As in `grid::step_key`: each step is stored under one of its two ends.
@@ -1146,7 +1134,7 @@ impl Router {
                     _ => d * 4 + 3,
                 };
                 let a = steps[key];
-                if a != 0 && a != net {
+                if a != 0 && a != who {
                     continue;
                 }
                 let diag = way % 2 == 0;
@@ -1211,7 +1199,7 @@ impl Router {
                 let mut m = 0;
                 while m < nl {
                     let d = m * plane_cells + plane;
-                    if m != l && (allow[d] == 0 || allow[d] == net) {
+                    if m != l && (allow[d] == 0 || allow[d] == who) {
                         let next = here + vcost;
                         if nodes[d].seen | 1 != ep + 1 || next < nodes[d].cost {
                             nodes[d] = Node { cost: next, from: c32, seen: ep };

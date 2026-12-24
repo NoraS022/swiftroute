@@ -414,6 +414,9 @@ pub fn load(path: &str) -> Result<Board, String> {
             if id != b.nets.len() {
                 return Err(err(line, "nets must be numbered 1, 2, 3, ... in order"));
             }
+            if id >= crate::grid::BLOCK as usize {
+                return Err(err(line, "too many nets: 65534 at most"));
+            }
             let class = match find_class(&b.classes, word(line, 3)?) {
                 Some(c) => c,
                 None => return Err(err(line, "unknown class (define classes before nets)")),

@@ -309,7 +309,7 @@ impl Router {
         let (nx, ny, nl) = (self.g.nx as i64, self.g.ny as i64, self.g.nl);
         let maps = &mut self.maps;
         let g = &self.g;
-        let set = |undo: &mut grid::Undo, what: u8, map: &mut Vec<u32>, at: usize| {
+        let set = |undo: &mut grid::Undo, what: u8, map: &mut Vec<grid::Owner>, at: usize| {
             if map[at] != BLOCK {
                 undo.push((what, k, at, map[at]));
                 map[at] = BLOCK;
