@@ -34,10 +34,11 @@ It prints the net count, the pour nets (not routed), the plane layers (vias only
 - `--keep all`: keep existing tracks and route only what is missing. The default `pours` strips the tracks of nets SwiftRoute will route.
 - `--pitch MM`: leave it. Fine pins get their own ways out, and `route` tries other pitches itself while nets are open.
 - `--current NET=AMPS`: widens a net's tracks by IPC-2221.
-- `--pair P,N`: diff pairs named `X_P/X_N` or `X+/X-` are found by themselves.
+- `--pair P,N`: diff pairs named `X_P/X_N`, `X_DP/X_DM` or `X+/X-` are found by themselves. They come out side by side with even lengths; `report.txt` gives the share of each. If one is low, look at its pads: swapped order or crowding there is the usual cause.
 - `--match NAME=NET,NET:TOL_MM`: length matching.
 - `--priority CLASS=N`, `--noisy CLASS`, `--quiet CLASS`: routing order and crosstalk spacing.
 - `--thermal pth|all|none`: room for thermal spokes around poured pads.
+- On a board without a ground plane, `import ... --ground GND` pours ground over the free room on every layer after routing. Fast signals then have ground beneath them.
 - `--route-planes`: allow tracks on full inner pours. This routes more signals, but the tracks cut the plane, and plane-only nets can lose their connection. Run KiCad's DRC and look at that net's unconnected items. On Agent Bud it completed 128 of 131 nets but split GND into 48 islands; without it, 113 nets and no islands, with fewer connections open in all. Leave it off unless the plane is spare.
   - On a board with two planes of one net, price one of them out with a hint for every net, `prefer * In1.Cu 10000`, and route on the other. BLDC routed all 112 nets that way, with 15 mm on In1.
   - If outer pours will be added after routing (a finish step), add them *before* export. Pass `--trust-zones planes` so that each pad on an outer pour gets a via down to an inner plane, and `--thermal roomy` to keep spoke room. Otherwise tracks chop the later pour into islands.

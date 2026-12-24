@@ -8,6 +8,7 @@
 
 mod ask;
 mod board;
+mod couple;
 mod desk;
 mod dsn;
 mod elec;
@@ -59,7 +60,7 @@ For agents, on BOARD.wb and ROUTES.wr alone (docs/AGENTS.md):
   swiftroute edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]]
   swiftroute verify BOARD.wb ROUTES.wr
 
-Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost room_cost rip_rounds rip_victims incremental local_iters via_trim trim_hist trim_wrong shake shake_victims shake_work.
+Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost room_cost rip_rounds rip_victims incremental local_iters via_trim trim_hist trim_wrong shake shake_victims shake_work pair.
 ";
 
 const DONE: i32 = 0;
@@ -221,9 +222,9 @@ fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)
 }
 
 /// The keys `--set` takes, as `apply_sets` reads them.
-const SET_KEYS: [&str; 22] = [
+const SET_KEYS: [&str; 23] = [
     "seed", "via_cost", "wrong_dir", "pres", "pres_growth", "hist_step", "iters", "max_iters", "stall", "stall_limit", "noise_cost", "room_cost",
-    "rip_rounds", "rip_victims", "incremental", "local_iters", "via_trim", "trim_hist", "trim_wrong", "shake", "shake_victims", "shake_work",
+    "rip_rounds", "rip_victims", "incremental", "local_iters", "via_trim", "trim_hist", "trim_wrong", "shake", "shake_victims", "shake_work", "pair",
 ];
 
 fn check_sets(sets: &Vec<(String, u64)>) -> Result<(), String> {
@@ -284,6 +285,8 @@ fn apply_sets(p: &mut Params, sets: &Vec<(String, u64)>) {
             p.shake_victims = v as u32;
         } else if text::same(k, "shake_work") {
             p.shake_work = v;
+        } else if text::same(k, "pair") {
+            p.pair = v;
         }
     }
 }
@@ -389,6 +392,9 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
     let mut trimmed = r.trim_vias(&order, r.p.via_trim, 3);
     report.append(&mut trimmed);
     lap(&mut clock, &mut times, "trim");
+    let mut paired = r.pair_up(&order, 2, 6);
+    report.append(&mut paired);
+    lap(&mut clock, &mut times, "pair");
     early(r, &report);
     let mut shaken = r.shake(&order, r.p.via_trim, r.p.shake, r.p.shake_victims as usize);
     report.append(&mut shaken);
@@ -397,6 +403,8 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
     lap(&mut clock, &mut times, "shake");
     let mut groups = r.match_lengths();
     report.append(&mut groups);
+    let mut evened = r.match_pairs();
+    report.append(&mut evened);
     // The checker decides. If it refuses, give up the nets it names and ask again.
     lap(&mut clock, &mut times, "tune");
     let mut more = r.add_vias(&order);

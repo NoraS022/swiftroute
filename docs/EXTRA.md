@@ -78,7 +78,7 @@ They work together: without both, the router has nothing to keep apart.
 | Key | Meaning |
 |---|---|
 | `"fast": true` | keep ground beside it: clocks, USB, SPI, CAN. `bare_mm` is how far it may run without (5 for USB, 15 for slow buses) |
-| `pairs`: `nets`, `gap_mm`, `mismatch_mm`, `area_mm2` | with `gap_mm` the two are routed side by side. The others are limits for the score. Pairs named `X_P`/`X_N`, `X_DP`/`X_DN` or `X+`/`X-` are found without an entry |
+| `pairs`: `nets`, `gap_mm`, `mismatch_mm`, `area_mm2` | with `gap_mm` the two are routed side by side. The others are limits for the score. Pairs named `X_P`/`X_N`, `X_DP`/`X_DN`, `X_DP`/`X_DM` or `X+`/`X-` are found without an entry |
 | `match`: `name`, `nets`, `tolerance_mm`, `length_mm` | nets of equal length: the shorter ones get bends where there is room, until they are within `tolerance_mm` (0.5) of the longest, or of `length_mm`. `report.txt` says if it worked |
 
 ### 5. Rules for single nets

@@ -48,7 +48,8 @@ They are tuned together. Change one only against a measurement.
 | `hist_step` | 100 | how much a contested cell's price goes up each round, for good |
 | `rip_rounds`, `rip_victims`, `local_iters` | 3, 3, 30 | repair: rounds, nets that may be moved for one stuck net, rounds among them |
 | `via_trim`, `trim_wrong`, `trim_hist` | 4, 5, 1 | via trimming afterwards: how much dearer vias are (0 is off), direction surcharge, use history |
-| `shake`, `shake_victims` | 4, 3 | rounds of group moves that save vias (0 is off), and nets moved together |
+| `pair` | 150 | differential pairs: the price, in percent of its length, of track that runs apart from its partner. 0 leaves pairs as the negotiation laid them |
+| `shake`, `shake_victims` | 6, 3 | rounds of group moves that save vias (0 is off), and nets moved together |
 | `shake_work` | 600 | the most work those moves may do, in millions of cells looked at (roughly 80 s) |
 | `noise_cost`, `room_cost` | 100, 100 | weight of the electrical spec's noise, and of room for wide tracks |
 | `incremental` | 1 | reroute only the wires that clash; 0 reroutes the whole net |
@@ -88,13 +89,13 @@ swiftroute metrics STATE.ws               lengths, vias and neighbours, to stand
 
 ```
 export BOARD.kicad_pcb OUT.wb [options]
-import BOARD.kicad_pcb ROUTES.wr OUT.kicad_pcb [--map OUT.wb.json] [--no-fill]
+import BOARD.kicad_pcb ROUTES.wr OUT.kicad_pcb [--map OUT.wb.json] [--no-fill] [--ground NET]
 drc BOARD.kicad_pcb [--json FILE]
 spice METRICS.txt OUT.lib --board BOARD.kicad_pcb --map OUT.wb.json
 spice-eval CAND_DIR... --board BOARD.kicad_pcb --map OUT.wb.json [--top N]
 ```
 
-`import` writes a new board and leaves the input alone. Export options:
+`import` writes a new board and leaves the input alone. `--ground NET` also pours that net over what is left free on every copper layer, below any zones that are there, so fast signals get ground beneath them. Pads keep the tracks they have; the pour joins those and the vias. Export options:
 
 | Option | Meaning | Default |
 |---|---|---|

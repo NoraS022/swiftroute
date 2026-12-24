@@ -5,7 +5,7 @@
 ships with or links against.
 
     kicad_bridge.py export BOARD.kicad_pcb OUT.wb [options]     board -> swiftroute board file
-    kicad_bridge.py import BOARD.kicad_pcb ROUTES.wr OUT.kicad_pcb [--map OUT.wb.json]
+    kicad_bridge.py import BOARD.kicad_pcb ROUTES.wr OUT.kicad_pcb [--map OUT.wb.json] [--ground NET]
     kicad_bridge.py drc BOARD.kicad_pcb [--json FILE]          KiCad's own DRC, summarised
     kicad_bridge.py spice METRICS.txt OUT.lib --board BOARD.kicad_pcb [--map OUT.wb.json]
     kicad_bridge.py spice-eval CAND_DIR... --board BOARD.kicad_pcb [--map OUT.wb.json]
@@ -36,6 +36,7 @@ All lengths in the .wb file are integer nanometres from the board's corner; see 
 """
 
 import argparse
+import bisect
 import json
 import math
 import os
@@ -435,25 +436,46 @@ def polygon_rects(poly, step):
     area = poly.Area() if hasattr(poly, "Area") else None
     if area is not None and area >= 0.98 * (x1 - x0) * (y1 - y0):
         return [(x0, y0, x1, y1)]
+    # Each row looks along its top, middle and bottom line; each box of a row at its left, middle and right.
+    # A box counts if any of the nine points lies in the shape. The crossings of all edges with those lines
+    # are found first: asking KiCad point by point took up to 25 s on boards with many drawings.
+    nx, ny = max(1, -(-(x1 - x0) // step)), max(1, -(-(y1 - y0) // step))
+    lines = [y0 + m * step / 2 if m < 2 * ny - 1 else (y0 + (ny - 1) * step + y1) / 2 if m == 2 * ny - 1 else y1 for m in range(2 * ny + 1)]
+    cross = [[] for _ in lines]
+    for o in outlines_of(poly):
+        for (ax, ay), (bx, by) in zip(o, o[1:] + o[:1]):
+            if ay == by:
+                continue
+            if ay > by:
+                ax, ay, bx, by = bx, by, ax, ay
+            slope = (bx - ax) / (by - ay)
+            m = max(0, bisect.bisect_left(lines, ay))
+            while m < len(lines) and lines[m] < by:
+                cross[m].append(ax + slope * (lines[m] - ay))
+                m += 1
     rects = []
-    y = y0
-    while y < y1:
-        yb = min(y + step, y1)
+    for k in range(ny):
+        y, yb = y0 + k * step, min(y0 + (k + 1) * step, y1)
+        hit = bytearray(nx + 1)
+        for m in (2 * k, 2 * k + 1, 2 * k + 2):
+            xs = sorted(cross[m])
+            for a, b in zip(xs[::2], xs[1::2]):
+                # The sample points in [a, b], counted in half steps; the last box may be narrower.
+                p, q = math.ceil((a - x0) / step * 2), math.floor((b - x0) / step * 2)
+                if p <= q:
+                    # Point p belongs to box p // 2, and an even one to the box before it too.
+                    first, last = (p - 1) // 2 if p % 2 == 0 else p // 2, q // 2
+                    for c in range(max(0, first), min(nx - 1, last) + 1):
+                        hit[c] = 1
+                if b >= (x0 + (nx - 1) * step + x1) / 2 >= a or a <= x1 <= b:
+                    hit[nx - 1] = 1
         run = None
-        x = x0
-        while x < x1:
-            xb = min(x + step, x1)
-            hit = any(poly.Contains(pcbnew.VECTOR2I(int(px), int(py)))
-                      for px in (x, xb, (x + xb) / 2) for py in (y, yb, (y + yb) / 2))
-            if hit and run is None:
-                run = x
-            if not hit and run is not None:
-                rects.append((run, y, x, yb))
+        for c in range(nx + 1):
+            if hit[c] and run is None:
+                run = c
+            elif not hit[c] and run is not None:
+                rects.append((x0 + run * step, y, min(x0 + c * step, x1), yb))
                 run = None
-            x = xb
-        if run is not None:
-            rects.append((run, y, x1, yb))
-        y = yb
     return rects
 
 
@@ -584,8 +606,8 @@ def clip_rects(rects, x0, y0, x1, y1):
 
 def find_pairs(names):
     pairs = []
-    for n in names:
-        for p, q in (("_P", "_N"), ("+", "-"), ("_DP", "_DN"), ("P", "N")):
+    for n in sorted(names):
+        for p, q in (("_P", "_N"), ("+", "-"), ("_DP", "_DN"), ("P", "N"), ("DP", "DM")):
             if n.endswith(p) and n[: -len(p)] + q in names and len(n) > len(p):
                 pairs.append((n, n[: -len(p)] + q))
                 break
@@ -1041,6 +1063,36 @@ def load_map(path):
         return json.load(f)
 
 
+def pour_ground(board, name):
+    """Fills what is left free on every copper layer with the net `name`, below all zones that are there. Pads
+    keep the tracks they have (no spokes, so none can starve); the fill joins those tracks and the vias."""
+    net = board.FindNet(name)
+    if net is None or net.GetNetCode() <= 0:
+        sys.exit(f"no net called {name}")
+    for z in board.Zones():
+        if not z.GetIsRuleArea():
+            z.SetAssignedPriority(z.GetAssignedPriority() + 1)   # same order among themselves
+    box = board.GetBoardEdgesBoundingBox()
+    zone = pcbnew.ZONE(board)
+    layers = pcbnew.LSET()
+    for l in copper_layers(board):
+        layers.AddLayer(l)
+    zone.SetLayerSet(layers)
+    zone.SetNet(net)
+    outline = zone.Outline()
+    outline.NewOutline()
+    for x, y in ((box.GetLeft(), box.GetTop()), (box.GetRight(), box.GetTop()), (box.GetRight(), box.GetBottom()), (box.GetLeft(), box.GetBottom())):
+        outline.Append(int(x), int(y))
+    ds = board.GetDesignSettings()
+    zone.SetLocalClearance(int(max(200_000, ds.m_MinClearance)))
+    zone.SetMinThickness(int(max(200_000, ds.m_TrackMinWidth)))
+    zone.SetPadConnection(pcbnew.ZONE_CONNECTION_NONE)
+    zone.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_ALWAYS)
+    zone.SetAssignedPriority(0)
+    zone.thisown = 0
+    board.Add(zone)
+
+
 def import_routes(args):
     mp = load_map(args.map or (args.board_wb + ".json" if args.board_wb else None))
     board = pcbnew.LoadBoard(args.board)
@@ -1091,6 +1143,8 @@ def import_routes(args):
             v.thisown = 0  # the board owns it now; else Python frees it under the board
             board.Add(v)
             vias += 1
+    if args.ground:
+        pour_ground(board, args.ground)
     if not args.no_fill:
         board.BuildConnectivity()
         filler = pcbnew.ZONE_FILLER(board)
@@ -1347,6 +1401,7 @@ def main():
     i.add_argument("--map")
     i.add_argument("--board-wb", dest="board_wb")
     i.add_argument("--no-fill", action="store_true")
+    i.add_argument("--ground", metavar="NET", help="pour this net over what is left free on every copper layer")
     d = sub.add_parser("drc")
     d.add_argument("board")
     d.add_argument("--json")

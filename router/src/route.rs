@@ -96,6 +96,9 @@ pub struct Params {
     /// The most work `shake` may do, in millions of cells looked at: it only saves vias, and on a crowded
     /// board of many layers it could take ten times as long as all the rest.
     pub shake_work: u64,
+    /// The price, in percent of its length, of a differential pair's track that runs apart from its
+    /// partner. 0 leaves pairs as the negotiation laid them.
+    pub pair: u64,
 }
 
 impl Params {
@@ -120,9 +123,10 @@ impl Params {
             via_trim: 4,
             trim_hist: 1,
             trim_wrong: 5,
-            shake: 4,
+            shake: 6,
             shake_victims: 3,
             shake_work: 600,
+            pair: 150,
         }
     }
 }
@@ -152,6 +156,8 @@ pub struct Router {
     pub squeeze: Vec<Vec<u8>>,
     pub spreads: Vec<Vec<crate::elec::Spread>>,
     pub couple: Vec<u8>,
+    /// For the partner of a pair: what a step outside the cells in `couple` costs, in percent. 0 otherwise.
+    pub off_lane: u64,
     pub drills: Vec<u16>,
     pub extra: Vec<u32>,
     stamp: Vec<u32>,
@@ -173,9 +179,9 @@ pub struct Router {
     /// Set by via trimming when history cost should not count.
     skip_hist: bool,
     /// Set by `shake`: a net that finds no way near its pads doesn't search the whole board.
-    near_only: bool,
+    pub near_only: bool,
     /// The most a path may cost; the search gives up beyond it.
-    limit: u64,
+    pub limit: u64,
     /// The most a whole net may cost when rerouted, in `shake`; sets `limit`.
     budget: u64,
     /// During a local negotiation, the claims of the nets taking part (indexed as `claims`): with
@@ -392,6 +398,7 @@ impl Router {
             squeeze: Vec::new(),
             spreads: Vec::new(),
             couple: vec![0; cells],
+            off_lane: 0,
             drills: vec![0; plane],
             extra: vec![0; cells],
             stamp: vec![0; cells * 2 * b_classes],
@@ -934,7 +941,7 @@ impl Router {
 
     // ---- The search
 
-    fn step_base(&self, net: u32, k: usize, l: usize, di: i64, dj: i64) -> u64 {
+    pub fn step_base(&self, net: u32, k: usize, l: usize, di: i64, dj: i64) -> u64 {
         let diag = di != 0 && dj != 0;
         let mut base = if diag { DIAG } else { ORTH };
         let mut dir = self.b.layers[l].dir;
@@ -955,7 +962,7 @@ impl Router {
 
     /// The cheapest path from any source to any marked target, inside the window. The heuristic is
     /// the octile distance to the targets' bounding box, which never overestimates.
-    fn search(&mut self, net: u32, sources: &Vec<u32>, targets: &Vec<u32>, window: (usize, usize, usize, usize)) -> Option<Vec<u32>> {
+    pub fn search(&mut self, net: u32, sources: &Vec<u32>, targets: &Vec<u32>, window: (usize, usize, usize, usize)) -> Option<Vec<u32>> {
         self.search_epoch = self.search_epoch.wrapping_add(2);
         if self.search_epoch == 0 {
             self.search_epoch = 2;
@@ -1016,6 +1023,7 @@ impl Router {
             boxes = vec![all];
         }
         let far = Bound::new(&step, &on_target, via_base, boxes);
+
         let mut heap = std::mem::replace(&mut self.heap, Queue::new());
         let mut nodes = std::mem::take(&mut self.nodes);
         heap.clear();
@@ -1122,7 +1130,11 @@ impl Router {
                 if annoyed {
                     cost += self.annoyance(net as usize, d);
                 }
-                if self.couple[d] != 0 {
+                if self.off_lane != 0 {
+                    if self.couple[d] == 0 {
+                        cost = cost * self.off_lane / 100;
+                    }
+                } else if self.couple[d] != 0 {
                     cost = cost * self.p.couple_pct / 100;
                 }
                 cost += self.extra[d] as u64 + self.room[d] as u64 * self.p.room_cost / 100;
@@ -1211,7 +1223,7 @@ impl Router {
 
     /// PathFinder among a few nets only: every other net's copper is a wall, these share and
     /// negotiate, from a fresh present cost. Returns whether they end clean, all joined.
-    fn negotiate_local(&mut self, set: &Vec<usize>, iters: u32, pres: u64, cap: Option<u64>) -> bool {
+    pub fn negotiate_local(&mut self, set: &Vec<usize>, iters: u32, pres: u64, cap: Option<u64>) -> bool {
         if self.local.len() != self.claims.len() {
             self.local = vec![0; self.claims.len()];
         }
@@ -1286,7 +1298,8 @@ impl Router {
                     break;
                 }
             }
-            self.p.pres = (self.p.pres * 130 / 100).min(100_000);
+            // With a cap a slow start only wastes time: sets that settle do so at a high price anyway.
+            self.p.pres = (self.p.pres * if cap.is_some() { 200 } else { 130 } / 100).min(100_000);
             it += 1;
         }
         self.budget = u64::MAX;
@@ -1493,7 +1506,7 @@ impl Router {
         ok
     }
 
-    fn clear_own(&mut self) {
+    pub fn clear_own(&mut self) {
         for &p in &self.own_list {
             self.own_drill[p as usize] = 0;
         }
@@ -1508,7 +1521,7 @@ impl Router {
     }
 
     /// The plane cells of the vias in a wire: where it changes layer.
-    fn via_planes(&self, wire: &Vec<u32>) -> Vec<usize> {
+    pub fn via_planes(&self, wire: &Vec<u32>) -> Vec<usize> {
         let mut out = Vec::new();
         let mut k = 1;
         while k < wire.len() {
@@ -1549,7 +1562,7 @@ impl Router {
     }
 
     /// A via of the wire that is too close to an earlier via of the same wire, if any.
-    fn own_drill_clash(&self, net: usize, wire: &Vec<u32>) -> Option<usize> {
+    pub fn own_drill_clash(&self, net: usize, wire: &Vec<u32>) -> Option<usize> {
         let c = self.b.class_of(net as u32);
         let need = (c.via_drill + self.b.hole_clearance) as u128;
         let planes = self.via_planes(wire);
@@ -2109,7 +2122,7 @@ impl Router {
     /// Joins what it can of a net's missing pads to the copper it already has, through room that
     /// no other net claims. Run with `hard` set and the net's own claims removed. Keeps whatever
     /// it joins, even when some pad stays out of reach.
-    fn extend_net(&mut self, net: usize) {
+    pub fn extend_net(&mut self, net: usize) {
         let terms = self.nets[net].terms.clone();
         if terms.is_empty() {
             return;
@@ -2429,7 +2442,7 @@ impl Router {
 
     /// What `shake` lowers: the price of a net's copper as the search counts it, congestion
     /// aside. That is its steps, by layer and direction, plus its vias.
-    fn weight(&self, net: usize) -> u64 {
+    pub fn weight(&self, net: usize) -> u64 {
         let k = self.class(net as u32);
         let mut step = Vec::new();
         let mut l = 0;
@@ -2472,7 +2485,9 @@ impl Router {
     /// it and the few nets it ran into then negotiate among themselves, every other net a wall.
     /// The move stays only if all of them are whole and clean, with no more vias than before
     /// and less total weight (length, plus each via at its price); otherwise it is undone. So
-    /// the board stays complete throughout. Rounds differ in the price of pushing through.
+    /// the board stays complete throughout. Rounds differ in the price of pushing through. In the first two
+    /// thirds of them the neighbours just go around the moved net (`make_way`), which finds most of the
+    /// gain in a fifth of the time; only the last ones negotiate.
     pub fn shake(&mut self, order: &Vec<usize>, factor: u64, rounds: u32, max_victims: usize) -> Vec<String> {
         const PUSH: [u64; 4] = [400, 150, 1000, 60];
         let mut report = Vec::new();
@@ -2498,13 +2513,14 @@ impl Router {
         while round < rounds && idle < PUSH.len() && self.work < end {
             let push = PUSH[round as usize % PUSH.len()];
             round += 1;
+            let quick = round * 3 <= rounds * 2;
             let mut gained = false;
             for &n in order {
                 if !self.may_trim(n) || self.vias(n).is_empty() || self.work >= end {
                     continue;
                 }
                 tries += 1;
-                if self.shake_one(n, None, push, max_victims) {
+                if self.shake_one(n, None, push, max_victims, quick) {
                     kept += 1;
                     gained = true;
                 }
@@ -2528,7 +2544,7 @@ impl Router {
                         break;
                     }
                     tries += 1;
-                    if self.shake_one(n, Some(s), push, max_victims) {
+                    if self.shake_one(n, Some(s), push, max_victims, quick) {
                         kept += 1;
                         gained = true;
                     }
@@ -2554,7 +2570,7 @@ impl Router {
     }
 
     /// One `shake` move: all of net `n`, or only the branches through cell `seed`.
-    fn shake_one(&mut self, n: usize, seed: Option<u32>, push: u64, max_victims: usize) -> bool {
+    fn shake_one(&mut self, n: usize, seed: Option<u32>, push: u64, max_victims: usize, quick: bool) -> bool {
         let mut saved: Vec<(usize, Vec<Vec<u32>>, u8, String)> = Vec::new();
         saved.push((n, self.nets[n].wires.clone(), self.nets[n].status, self.nets[n].why.clone()));
         let own = self.weight(n);
@@ -2589,8 +2605,12 @@ impl Router {
                 m += 1;
             }
             if good {
-                set.push(n);
-                good = self.negotiate_local(&set, 30, 100, Some(weight));
+                if quick {
+                    good = self.make_way(&set, n, weight);
+                } else {
+                    set.push(n);
+                    good = self.negotiate_local(&set, 30, 100, Some(weight));
+                }
                 self.hard = false;
                 let mut c = 0;
                 while c < self.hist.len() {
@@ -2622,6 +2642,34 @@ impl Router {
                 }
             }
         }
+        good
+    }
+
+    /// The quick form of a local negotiation: net `n` stays where it is, and each net that it ran into goes
+    /// around it, all other copper a wall, for no more than what is left of `most`.
+    fn make_way(&mut self, set: &Vec<usize>, n: usize, most: u64) -> bool {
+        self.hard = true;
+        let mut good = true;
+        let mut sum = self.weight(n) + set.iter().map(|m| self.weight(*m)).sum::<u64>();
+        for &m in set {
+            let others = sum - self.weight(m);
+            if others >= most {
+                good = false;
+                break;
+            }
+            self.budget = most - others;
+            let clash = self.clashes(m);
+            if !clash.is_empty() {
+                self.reroute_branches(m, clash);
+            }
+            if self.nets[m].status != ROUTED || !self.joins_all(m) || !self.clashes(m).is_empty() {
+                good = false;
+                break;
+            }
+            sum = others + self.weight(m);
+        }
+        self.budget = u64::MAX;
+        self.hard = false;
         good
     }
 

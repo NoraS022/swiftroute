@@ -35,6 +35,7 @@ Say which numbers are guesses. A wrong spec gives a confident wrong layout.
 |---|---|
 | One inner ground plane, signals on the others | nothing special |
 | Two ground planes and not enough room | `--route-planes --plane-only In1.Cu`: one stays whole, tracks may use the other |
+| No ground plane at all | nothing special; then `import --ground GND` pours ground over what is left free, on every layer |
 | Ground poured on outer layers too | add the pours *before* export, and `--trust-zones planes` |
 | Existing tracks to keep | `--keep all` |
 
@@ -43,7 +44,8 @@ Say which numbers are guesses. A wrong spec gives a confident wrong layout.
 ## 2. Route
 
 - `--tries 4`: seeds differ, and the best is kept. It takes four threads and four times the memory. Without it, try `--set seed=2`, `3`, ... one at a time.
-- Fewer vias: `--set shake=8`.
+- Fewer vias: `--set shake=9`.
+- Differential pairs run side by side by themselves, at the class's pair gap, with even lengths. `report.txt` says how much of each pair does (`pair A / B: 90% side by side`). `--set pair=300` holds them together harder, `pair=0` leaves them alone.
 - The defaults are tuned. Change other settings only against a measurement.
 
 ## 3 and 4. Finish

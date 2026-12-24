@@ -667,7 +667,7 @@ fn choose_grid(marks: &[(usize, i64)], tight: i64, forced: Option<u64>, edge: i6
 fn pairs(names: &[String]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     for (k, n) in names.iter().enumerate() {
-        for (p, q) in [("_P", "_N"), ("+", "-"), ("_DP", "_DN"), ("P", "N")] {
+        for (p, q) in [("_P", "_N"), ("+", "-"), ("_DP", "_DN"), ("P", "N"), ("DP", "DM")] {
             if let Some(stem) = n.strip_suffix(p).filter(|s| !s.is_empty()) {
                 if let Some(m) = names.iter().position(|x| x.strip_suffix(q) == Some(stem)) {
                     out.push((k, m));

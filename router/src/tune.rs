@@ -44,9 +44,9 @@ impl Router {
         out
     }
 
-    /// Lengthens `net` by about `need` nm with U-shaped bumps on its straight runs, where they fit
+    /// Lengthens `net` by about `need` nm with U-shaped bumps on its straight runs, of at most `most` cells, where they fit
     /// without coming near other nets. Returns the length added.
-    pub fn meander(&mut self, net: usize, need: u64) -> u64 {
+    pub fn meander(&mut self, net: usize, need: u64, most: usize) -> u64 {
         let p = self.g.pitch;
         let mut added = 0;
         let mut tries = 0;
@@ -54,7 +54,7 @@ impl Router {
         while added + p < need && tries < 64 {
             tries += 1;
             let rest = need - added;
-            let height = crate::grid::min(crate::grid::max(((rest + 2 * p - 1) / (2 * p)) as usize, 1), 8);
+            let height = crate::grid::min(crate::grid::max(((rest + 2 * p - 1) / (2 * p)) as usize, 1), most);
             match self.find_bump(net, height) {
                 Some((w, at, cells)) => {
                     let wire = &mut self.nets[net].wires[w];
@@ -175,7 +175,7 @@ impl Router {
                 }
                 let len = self.length(n).total;
                 if len + tol < target {
-                    self.meander(n, target - len);
+                    self.meander(n, target - len, 8);
                 }
             }
             let mut lo = u64::MAX;

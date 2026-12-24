@@ -61,3 +61,32 @@ fn a_broken_clearance_is_not_clean() {
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("NOT CLEAN"), "{}", text(&o));
 }
+
+/// A pair between two chips 24 mm apart, with a row of pads of other nets in the way: it must come out side by
+/// side, of about equal length, and without a clash.
+#[test]
+fn a_pair_runs_side_by_side() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pair");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut b = String::from("wend-board 1\narea 0 0 30000000 16000000\npitch 100000\ngrid 0 0\nhole_clearance 250000\nlayer F.Cu h\nlayer B.Cu v\n\
+        class Default width 200000 clearance 150000 via 600000 300000 gap 200000 priority 0\n\
+        net 1 D+ Default\nnet 2 D- Default\nnet 3 A Default\nnet 4 B Default\npair D+ D-\n");
+    // Net, x, y: the pair's pads change places at the far end.
+    for (net, x, y) in [(1, 3_000_000, 8_000_000), (1, 27_000_000, 8_900_000), (2, 3_000_000, 8_900_000), (2, 27_000_000, 8_000_000),
+        (3, 15_000_000, 7_000_000), (3, 15_000_000, 10_000_000), (4, 10_000_000, 3_000_000), (4, 20_000_000, 13_000_000)] {
+        b += &format!("pad {net} 1 {x} {y} 300000 200000 0 150000\n");
+    }
+    std::fs::write(dir.join("pair.wb"), &b).unwrap();
+    let run = |out: &str, more: &[&str]| {
+        let o = swiftroute(&dir, &[&["route", "pair.wb", "--out", out, "--pause", "never"], more].concat());
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+        assert_eq!(swiftroute(&dir, &["verify", "pair.wb", &format!("{out}/routes.wr")]).status.code(), Some(0));
+        std::fs::read_to_string(dir.join(out).join("report.txt")).unwrap() + &std::fs::read_to_string(dir.join(out).join("metrics.txt")).unwrap()
+    };
+    let r = run("on", &[]);
+    let after = |s: &str, key: &str| -> u64 { s.split(key).nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap() };
+    assert!(after(&r, "pair D+ / D-: ") >= 80, "{r}");
+    assert!(after(&r, "pair D+ D- skew ") <= 250_000, "{r}");
+    assert!(!run("off", &["--set", "pair=0"]).contains("side by side"));
+}

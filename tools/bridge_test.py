@@ -98,6 +98,31 @@ def corner():
     return moved == (2_000_000, 0) and o.lines == want
 
 
+def areas(rng):
+    """The boxes that stand for an area hold every one of the nine points per box that KiCad finds in it, and
+    no box is without one."""
+    for _ in range(40):
+        poly = pcbnew.SHAPE_POLY_SET()
+        poly.NewOutline()
+        n = rng.randint(3, 9)
+        for k in range(n):
+            a, r = (k + rng.random() * 0.8) * 2 * math.pi / n, rng.randint(400_000, 5_000_000)
+            poly.Append(int(r * math.cos(a)) + 6_000_000, int(r * math.sin(a)) + 6_000_000)
+        bb, step = poly.BBox(), rng.choice((100_000, 130_001))
+        x0, y0, x1, y1 = bb.GetX(), bb.GetY(), bb.GetRight(), bb.GetBottom()
+        boxes = bridge.polygon_rects(poly, step)
+        if len(boxes) == 1:
+            continue
+        for x in range(x0, x1, step):
+            for y in range(y0, y1, step):
+                xb, yb = min(x + step, x1), min(y + step, y1)
+                here = [poly.Contains(pcbnew.VECTOR2I(int(u), int(v)), -1, e) for e in (0, 2) for u in (x, (x + xb) / 2, xb) for v in (y, (y + yb) / 2, yb)]
+                box = any(a <= x and xb <= c and b <= y and yb <= d for a, b, c, d in boxes)
+                if box and not any(here) or not box and any(poly.Contains(pcbnew.VECTOR2I(int(u), int(v))) and not poly.CollideEdge(pcbnew.VECTOR2I(int(u), int(v)), None, 2) for u in (x, (x + xb) / 2, xb) for v in (y, (y + yb) / 2, yb)):
+                    return False
+    return True
+
+
 def main():
     boards = [(f, pcbnew.LoadBoard(f)) for f in sys.argv[1:]] or [("awkward pads", awkward())]
     rng, wrong = random.Random(1), 0
@@ -118,6 +143,9 @@ def main():
     if not corner():
         wrong += 1
         print("copper off the board's edge is moved wrongly")
+    if not areas(rng):
+        wrong += 1
+        print("an area's boxes don't match it")
     print("FAIL" if wrong else "ok")
     sys.stdout.flush()
     os._exit(1 if wrong else 0)

@@ -129,6 +129,8 @@ fn set_param(p: &mut Params, key: &[u8], v: u64) {
         p.shake_victims = v as u32;
     } else if is(key, "shake_work") {
         p.shake_work = v;
+    } else if is(key, "pair") {
+        p.pair = v;
     }
 }
 
