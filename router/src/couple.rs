@@ -22,6 +22,8 @@ const OUT: u32 = u32::MAX;
 const STATES: usize = 500_000;
 /// The most work for all pairs together, in cells looked at: some 20 s.
 const WORK: u64 = 150_000_000;
+/// The price of a right-angled corner in a pair, in hundredths of a step.
+const CORNER: u64 = 150;
 /// The headings of the pen, in a circle.
 const HEAD: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 /// Pads of the two nets further apart than this (nm) don't belong together, nor than the way they start.
@@ -185,7 +187,23 @@ impl Router {
     /// What a pair costs: its nets, and more for the length it runs apart.
     fn pair_weight(&self, a: usize, b: usize) -> u64 {
         let (x, y) = (self.beside(a, b), self.beside(b, a));
-        self.weight(a) + self.weight(b) + (x.0 - x.1 + y.0 - y.1) * self.p.pair / 100
+        self.weight(a) + self.weight(b) + (x.0 - x.1 + y.0 - y.1) * self.p.pair / 100 + (self.corners(a) + self.corners(b)) * CORNER
+    }
+
+    /// Right-angled corners in a net's wires. A way through a gap too narrow for a slant comes out as a
+    /// staircase of them, one for every cell.
+    fn corners(&self, n: usize) -> u64 {
+        let mut sum = 0;
+        for w in &self.nets[n].wires {
+            for s in w.windows(3) {
+                let [(i, j, l), (i1, j1, l1), (i2, j2, l2)] = [0, 1, 2].map(|k| self.g.ijl(s[k] as usize));
+                let (a, b) = ((i1 as i64 - i as i64, j1 as i64 - j as i64), (i2 as i64 - i1 as i64, j2 as i64 - j1 as i64));
+                if l == l1 && l1 == l2 && a.0 * b.0 + a.1 * b.1 == 0 {
+                    sum += 1;
+                }
+            }
+        }
+        sum
     }
 
     /// One try for one pair. `push` is the price of running through other nets, or None to let them stand.

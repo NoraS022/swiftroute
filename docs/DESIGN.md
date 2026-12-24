@@ -86,7 +86,7 @@ The algorithms come from a literature pass. Sources are named where they matter.
 - Then any net the checker refuses is dropped and reported. The checker is the last word, not the router's own bookkeeping.
 - **Differential pairs (`couple.rs`).** During negotiation the second net only gets a discount beside the first, so a pair never costs a board its last connections. Once the board is routed, each pair is laid again by one search for both nets:
   - A "pen" draws both tracks at the class's gap. A state is the first net's cell, one of eight headings and the side the partner is on, so 16 per cell. What each net pays from its pads to the pen, and what is still to go, is known exactly from its own distance map; leads that would cross pay for two vias.
-  - The first net takes the pen's way. The partner then gets an ordinary search with the first as a wall, paying 2.5 times (`pair`, 150% on top) outside the lane. Both orders are tried.
+  - The first net takes the pen's way. The partner then gets an ordinary search with the first as a wall, paying 2.5 times (`pair`, 150% on top) outside the lane. Both orders are tried. Right-angled corners cost extra, or a net squeezed between slanted neighbours comes out as a staircase of one-cell steps.
   - It may push through other nets, which then negotiate among themselves as in `shake`. The new pair stays only if every net is whole and clean and the total price falls. Pads closer than 1.5 mm, as in a connector that can be turned over, are joined singly.
   - Last, small bumps in the shorter net even out the lengths, down to about one grid step.
 - **Length matching.** Serpentine U-bumps are added on straight runs of the shorter nets of a group, until they are within tolerance. Each bump is checked like any wire.
