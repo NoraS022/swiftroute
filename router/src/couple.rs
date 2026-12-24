@@ -19,13 +19,17 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 const OUT: u32 = u32::MAX;
 /// States one search may look at.
-const STATES: usize = 1_000_000;
+const STATES: usize = 500_000;
+/// The most work for all pairs together, in cells looked at: some 20 s.
+const WORK: u64 = 150_000_000;
 /// The headings of the pen, in a circle.
 const HEAD: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 /// Pads of the two nets further apart than this (nm) don't belong together, nor than the way they start.
 const MATES: u64 = 15_000_000;
 /// Ways shorter than this (nm) aren't drawn with the pen.
 const SHORT: u64 = 1_500_000;
+/// How far from its pads the pen may start, in cells.
+const LEAD: usize = 60;
 
 #[derive(Default)]
 struct Mix(u64);
@@ -63,17 +67,22 @@ impl Win {
     }
 }
 
-/// What one net of the pair pays in the window.
+/// One net of the pair in a window. Prices are looked up when needed (`fare`, `via_fare`): stored, they
+/// took more memory than the rest of the router on a large board.
 struct Side {
     net: u32,
-    /// Percent of a step's price, by cell; OUT where it can't go.
-    cost: Vec<u32>,
-    /// The price of a via, by plane cell.
-    via: Vec<u32>,
+    push: Option<u64>,
+    win: Win,
     /// The price of the way to the nearest target; OUT if not known.
     far: Vec<u32>,
     /// Price of a step by layer and direction, as in `Router::search`.
     step: Vec<[u32; 9]>,
+}
+
+impl Side {
+    fn far(&self, i: usize, j: usize, l: usize) -> u32 {
+        self.win.put(i, j, l).map_or(OUT, |at| self.far[at])
+    }
 }
 
 impl Router {
@@ -88,8 +97,14 @@ impl Router {
         let history = std::mem::replace(&mut self.hist, vec![0; cells]);
         let before: Vec<u64> = pairs.iter().map(|p| self.together(p.0, p.1)).collect();
         let mut settled = vec![false; self.nets.len()];
+        let end = self.work + WORK;
         for round in 0..rounds {
             for &(a, b) in &pairs {
+                if self.work > end {
+                    settled[a] = true;
+                    settled[b] = true;
+                    continue;
+                }
                 if !self.free_net(a) || !self.free_net(b) || self.together(a, b) >= 85 {
                     settled[a] = true;
                     settled[b] = true;
@@ -222,6 +237,7 @@ impl Router {
             self.hard = false;
             self.hist.iter_mut().for_each(|h| *h = 0);
         }
+        good = good && self.parts(a).1.is_empty() && self.parts(b).1.is_empty();
         good = good && self.clashes(a).is_empty() && self.clashes(b).is_empty() && set.iter().all(|m| self.clashes(*m).is_empty() && self.joins_all(*m));
         good = good && self.pair_weight(a, b) + set.iter().map(|m| self.weight(*m)).sum::<u64>() < weight;
         if !good {
@@ -361,11 +377,20 @@ impl Router {
                 }
                 let (i0, j0) = (bx.0.saturating_sub(m), bx.1.saturating_sub(m));
                 let win = Win { i0, j0, w: (bx.2 + m).min(self.g.nx - 1) + 1 - i0, h: (bx.3 + m).min(self.g.ny - 1) + 1 - j0 };
+                // The leads at the start are short: a part of the window will do for them.
+                let (mut n0, mut n1, mut n2, mut n3) = (usize::MAX, usize::MAX, 0, 0);
+                for &c in ends[0].iter().chain(&ends[1]) {
+                    let (i, j, _) = self.g.ijl(c as usize);
+                    (n0, n1, n2, n3) = (n0.min(i), n1.min(j), n2.max(i), n3.max(j));
+                }
+                let m = LEAD + (n2 - n0).max(n3 - n1);
+                let (n0, n1) = (n0.saturating_sub(m).max(i0), n1.saturating_sub(m).max(j0));
+                let near = Win { i0: n0, j0: n1, w: (n2 + m).min(i0 + win.w - 1) + 1 - n0, h: (n3 + m).min(j0 + win.h - 1) + 1 - n1 };
                 let mut undo = self.wall(b, ka);
-                let (x, xs) = (self.side(a, win, push, &ends[0], &ends[2]), self.side(a, win, push, &ends[2], &ends[0]));
+                let (x, xs) = (self.side(a, win, push, Some(&ends[0]), &ends[2]), self.side(a, near, push, None, &ends[0]));
                 grid::take_back(&mut self.maps, &mut undo, 0);
                 let mut undo = self.wall(a, kb);
-                let (y, ys) = (self.side(b, win, push, &ends[1], &ends[3]), self.side(b, win, push, &ends[3], &ends[1]));
+                let (y, ys) = (self.side(b, win, push, Some(&ends[1]), &ends[3]), self.side(b, near, push, None, &ends[1]));
                 grid::take_back(&mut self.maps, &mut undo, 0);
                 if let (Some(x), Some(xs), Some(y), Some(ys)) = (x, xs, y, ys) {
                     way = self.pen(win, [&x, &xs], [&y, &ys], [from.0, from.1, to.0, to.1]).map(|w| (win, w));
@@ -402,63 +427,120 @@ impl Router {
             }
             self.nets[a].wires.extend(old);
         }
-        // Pads without a partner join by themselves.
+        // Pads without a partner, and the short hops, join by themselves.
         for (n, m, k) in [(a, b, ka), (b, a, kb)] {
             if self.nets[n].wires.is_empty() {
                 return false;
             }
             let mut undo = self.wall(m, k);
-            self.extend_net(n);
+            let whole = self.join_up(n);
             grid::take_back(&mut self.maps, &mut undo, 0);
-            if !self.joins_all(n) {
+            if !whole {
                 return false;
             }
         }
         true
     }
 
-    /// Prices for one net in the window and its distances to `goals`; None if `starts` can't reach them.
-    fn side(&mut self, net: usize, win: Win, push: Option<u64>, starts: &Vec<u32>, goals: &Vec<u32>) -> Option<Side> {
-        let n = net as u32;
-        let (k, nl, plane) = (self.class(n), self.g.nl, win.w * win.h);
-        let mut s = Side { net: n, cost: vec![OUT; plane * nl], via: vec![OUT; plane], far: vec![OUT; plane * nl], step: vec![[0; 9]; nl] };
-        for l in 0..nl {
-            for d in (0..9).filter(|d| *d != 4) {
-                s.step[l][d] = self.step_base(n, k, l, d as i64 % 3 - 1, d as i64 / 3 - 1) as u32;
+    /// The cells of a net that hang together with its first pad, and those that don't yet. Wires laid by the pen
+    /// need not start from the same pad, so unlike `extend_net` this takes nothing for granted.
+    fn parts(&self, n: usize) -> (Vec<u32>, Vec<u32>) {
+        let mut parts: Vec<&Vec<u32>> = self.nets[n].terms.iter().map(|t| &self.access[*t].cells).collect();
+        parts.extend(self.nets[n].wires.iter());
+        let mut inside = vec![false; parts.len()];
+        inside[0] = true;
+        let mut tree: std::collections::HashSet<u32, BuildHasherDefault<Mix>> = parts[0].iter().copied().collect();
+        loop {
+            let mut grew = false;
+            for (k, p) in parts.iter().enumerate() {
+                if !inside[k] && p.iter().any(|c| tree.contains(c)) {
+                    inside[k] = true;
+                    tree.extend(p.iter());
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
             }
         }
-        let price = |load: u64| match push {
+        let pick = |want: bool| parts.iter().zip(&inside).filter(|e| *e.1 == want).flat_map(|e| e.0.iter().copied()).collect();
+        (pick(true), pick(false))
+    }
+
+    /// Joins the loose parts of a net with the cheapest ways there are. False if some part can't be reached.
+    fn join_up(&mut self, n: usize) -> bool {
+        let full = (0, 0, self.g.nx - 1, self.g.ny - 1);
+        loop {
+            let (tree, loose) = self.parts(n);
+            if loose.is_empty() {
+                return self.nets[n].terms.iter().all(|t| !self.access[*t].cells.is_empty());
+            }
+            let near = self.window(n, 12);
+            let found = match self.search(n as u32, &tree, &loose, near) {
+                Some(p) => Some(p),
+                None => self.search(n as u32, &tree, &loose, full),
+            };
+            match found {
+                Some(p) if p.len() > 1 => self.nets[n].wires.push(p),
+                _ => return false,
+            }
+            // Its own vias must keep their distance from each other too.
+            let c = self.b.class_of(n as u32);
+            let need = (c.via_drill + self.b.hole_clearance).div_ceil(self.g.pitch) as i64;
+            let vias: Vec<(i64, i64)> = self.vias(n).iter().map(|p| ((*p as usize % self.g.nx) as i64, (*p as usize / self.g.nx) as i64)).collect();
+            if vias.iter().enumerate().any(|(k, u)| vias[..k].iter().any(|v| (u.0 - v.0).pow(2) + (u.1 - v.1).pow(2) < need * need)) {
+                return false;
+            }
+        }
+    }
+
+    /// Percent of a step's price into a cell; OUT where the net can't go.
+    fn fare(&self, n: u32, push: Option<u64>, c: usize) -> u32 {
+        if !self.usable(n, c) {
+            return OUT;
+        }
+        let load = self.load(n, c);
+        match push {
             Some(p) => (100 + p * load).min(1_000_000) as u32,
             None if load > 0 => OUT,
             None => 100,
-        };
+        }
+    }
+
+    /// The price of a via; OUT where there can be none.
+    fn via_fare(&self, n: u32, push: Option<u64>, i: usize, j: usize) -> u32 {
+        if !self.via_ok(n, j * self.g.nx + i) {
+            return OUT;
+        }
+        let load: u64 = (0..self.g.nl).map(|l| self.via_load(n, self.g.at(i, j, l))).sum();
         let via = self.p.via_cost * self.hints.via_pct(n) / 100;
-        for j in win.j0..win.j0 + win.h {
-            for i in win.i0..win.i0 + win.w {
-                let mut load = 0;
-                for l in 0..nl {
-                    let c = self.g.at(i, j, l);
-                    load += self.via_load(n, c);
-                    if self.usable(n, c) {
-                        s.cost[win.put(i, j, l)?] = price(self.load(n, c));
-                    }
-                }
-                let p = price(load);
-                if p != OUT && self.via_ok(n, j * self.g.nx + i) {
-                    s.via[win.put(i, j, 0)?] = (via * p as u64 / 100).min(1 << 28) as u32;
-                }
+        match push {
+            Some(p) => (via * (100 + p * load).min(1_000_000) / 100).min(1 << 28) as u32,
+            None if load > 0 => OUT,
+            None => via as u32,
+        }
+    }
+
+    /// The distances of one net in a window to `goals`, up to `most`; None if `starts` can't reach them.
+    fn side(&mut self, net: usize, win: Win, push: Option<u64>, starts: Option<&Vec<u32>>, goals: &Vec<u32>) -> Option<Side> {
+        let n = net as u32;
+        let (k, nl, plane) = (self.class(n), self.g.nl, win.w * win.h);
+        let mut s = Side { net: n, push, win, far: vec![OUT; plane * nl], step: vec![[0; 9]; nl] };
+        for l in 0..nl {
+            for d in (0..9).filter(|d| *d != 4) {
+                s.step[l][d] = self.step_base(n, k, l, d as i64 % 3 - 1, d as i64 / 3 - 1) as u32;
             }
         }
         // Distances back from the goals, until a start has one and some way beyond.
         let mut heap = BinaryHeap::new();
         for &c in goals {
             let (i, j, l) = self.g.ijl(c as usize);
-            if let Some(at) = win.put(i, j, l).filter(|at| s.cost[*at] != OUT) {
+            if let Some(at) = win.put(i, j, l).filter(|_| self.fare(n, push, c as usize) != OUT) {
                 s.far[at] = 0;
                 heap.push(Reverse((0u32, c)));
             }
         }
-        let wait: Vec<usize> = starts.iter().filter_map(|c| {
+        let wait: Vec<usize> = starts.into_iter().flatten().filter_map(|c| {
             let (i, j, l) = self.g.ijl(*c as usize);
             win.put(i, j, l)
         }).collect();
@@ -476,6 +558,7 @@ impl Router {
             if end == OUT && wait.contains(&at) {
                 end = g + g / 2 + 5000;
             }
+            let here = self.fare(n, push, c as usize) as u64;
             for d in (0..9usize).filter(|d| *d != 4) {
                 // Backwards: from the cell before, stepping into this one.
                 let (di, dj) = (d as i64 % 3 - 1, d as i64 / 3 - 1);
@@ -483,33 +566,33 @@ impl Router {
                 if x < 0 || y < 0 {
                     continue;
                 }
-                let Some(to) = win.put(x as usize, y as usize, l).filter(|to| s.cost[*to] != OUT) else { continue };
-                let next = g.saturating_add((s.step[l][d] as u64 * s.cost[at] as u64 / 100) as u32);
+                let Some(to) = win.put(x as usize, y as usize, l) else { continue };
+                let next = g.saturating_add((s.step[l][d] as u64 * here / 100) as u32);
                 if next < s.far[to] {
                     let prev = self.g.at(x as usize, y as usize, l);
-                    if self.step_ok(n, prev, di, dj) {
+                    if self.fare(n, push, prev) != OUT && self.step_ok(n, prev, di, dj) {
                         s.far[to] = next;
                         heap.push(Reverse((next, prev as u32)));
                     }
                 }
             }
-            let v = s.via[at % plane];
+            let v = self.via_fare(n, push, i, j);
             if v != OUT {
                 for m in (0..nl).filter(|m| *m != l) {
                     let to = m * plane + at % plane;
-                    if s.cost[to] != OUT && g.saturating_add(v) < s.far[to] {
+                    if g.saturating_add(v) < s.far[to] && self.fare(n, push, self.g.at(i, j, m)) != OUT {
                         s.far[to] = g + v;
                         heap.push(Reverse((g + v, self.g.at(i, j, m) as u32)));
                     }
                 }
             }
         }
-        if end == OUT { None } else { Some(s) }
+        if end == OUT && starts.is_some() { None } else { Some(s) }
     }
 
     /// The way from a cell down a side's distances to its goal, both ends included.
-    fn descend(&self, win: Win, s: &Side, from: u32) -> Option<Vec<u32>> {
-        let plane = win.w * win.h;
+    fn descend(&self, s: &Side, from: u32) -> Option<Vec<u32>> {
+        let win = s.win;
         let mut out = vec![from];
         let mut c = from;
         loop {
@@ -527,13 +610,15 @@ impl Router {
                     continue;
                 }
                 let Some(to) = win.put(x as usize, y as usize, l).filter(|to| s.far[*to] < g) else { continue };
-                if s.far[to].saturating_add((s.step[l][d] as u64 * s.cost[to] as u64 / 100) as u32) == g && self.step_ok(s.net, c as usize, di, dj) {
+                let fare = self.fare(s.net, s.push, self.g.at(x as usize, y as usize, l)) as u64;
+                if s.far[to].saturating_add((s.step[l][d] as u64 * fare / 100) as u32) == g && self.step_ok(s.net, c as usize, di, dj) {
                     next = Some(self.g.at(x as usize, y as usize, l) as u32);
                     break;
                 }
             }
-            if next.is_none() && s.via[at % plane] != OUT {
-                next = (0..self.g.nl).find(|m| *m != l && s.far[m * plane + at % plane].saturating_add(s.via[at % plane]) == g).map(|m| self.g.at(i, j, m) as u32);
+            let via = if next.is_none() { self.via_fare(s.net, s.push, i, j) } else { OUT };
+            if via != OUT {
+                next = (0..self.g.nl).find(|m| *m != l && s.far(i, j, *m).saturating_add(via) == g).map(|m| self.g.at(i, j, m) as u32);
             }
             c = next?;
             out.push(c);
@@ -568,7 +653,7 @@ impl Router {
             turn(p0, p1, q0) * turn(p0, p1, q1) < 0 && turn(q0, q1, p0) * turn(q0, q1, p1) < 0
         };
         let detour = 2 * self.p.via_cost;
-        let reach = 6000.max(((pad[0].0 - pad[1].0).abs() + (pad[0].1 - pad[1].1).abs()) as u32 * 120);
+        let reach = (LEAD as u32 * 100).max(((pad[0].0 - pad[1].0).abs() + (pad[0].1 - pad[1].1).abs()) as u32 * 120);
         // The partner's cell for a cell of the first net, a heading and a side (0 or 1).
         let mate = |i: usize, j: usize, l: usize, h: usize, side: usize| -> Option<(usize, usize)> {
             let k = gaps[l][h % 2] * if side == 0 { 1 } else { -1 };
@@ -580,13 +665,14 @@ impl Router {
         let mut heap = BinaryHeap::new();
         const START: u64 = u64::MAX;
         // Where pads lie far apart there are very many places to start: every second or third will do.
+        let first = x[1].win;
         let near = x[1].far.iter().filter(|f| **f <= reach).count();
         let skip = (1..).find(|k| near / (k * k) <= 12_000).unwrap_or(1);
         for l in 0..nl {
-            for j in win.j0..win.j0 + win.h {
-                for i in win.i0..win.i0 + win.w {
+            for j in first.j0..first.j0 + first.h {
+                for i in first.i0..first.i0 + first.w {
                     let at = place(i, j, l);
-                    let (f, g) = (x[1].far[at], x[0].far[at]);
+                    let (f, g) = (x[1].far(i, j, l), x[0].far[at]);
                     if f == OUT || g == OUT || i % skip != 0 || j % skip != 0 || f > reach.min(g + 1000) {
                         continue; // far from the start already: the pen would have started earlier
                     }
@@ -594,10 +680,11 @@ impl Router {
                         for side in 0..2 {
                             let Some((u, v)) = mate(i, j, l, h, side) else { continue };
                             let to = place(u, v, l);
-                            if y[1].far[to] == OUT || y[0].far[to] == OUT {
+                            let lead = y[1].far(u, v, l);
+                            if lead == OUT || y[0].far[to] == OUT {
                                 continue;
                             }
-                            let mut price = (f as u64 + y[1].far[to] as u64) * apart / 100;
+                            let mut price = (f as u64 + lead as u64) * apart / 100;
                             if cross(pad[0], (i as i64, j as i64), pad[1], (u as i64, v as i64)) {
                                 price += detour;
                             }
@@ -656,14 +743,15 @@ impl Router {
                     continue;
                 }
                 let (Some(p), Some(q)) = (win.put(i2 as usize, j2 as usize, l), win.put(u2 as usize, v2 as usize, l)) else { continue };
-                if x[0].cost[p] == OUT || y[0].cost[q] == OUT || !self.step_ok(a as u32, self.g.at(i, j, l), di, dj) || !self.step_ok(b as u32, self.g.at(u, v, l), di, dj) {
+                if x[0].far[p] == OUT || y[0].far[q] == OUT || !self.step_ok(a as u32, self.g.at(i, j, l), di, dj) || !self.step_ok(b as u32, self.g.at(u, v, l), di, dj) {
                     continue;
                 }
-                let price = (x[0].step[l][d] as u64 * x[0].cost[p] as u64 + y[0].step[l][d] as u64 * y[0].cost[q] as u64) / 100;
+                let fares = [self.fare(a as u32, x[0].push, self.g.at(i2 as usize, j2 as usize, l)) as u64, self.fare(b as u32, y[0].push, self.g.at(u2 as usize, v2 as usize, l)) as u64];
+                let price = (x[0].step[l][d] as u64 * fares[0] + y[0].step[l][d] as u64 * fares[1]) / 100;
                 go(i2 as usize, j2 as usize, l, h2, price + if turn == 0 { 0 } else { 20 });
             }
             // Two vias: the partner's a little further out if the tracks run closer than vias may.
-            let up = x[0].via[at % plane];
+            let up = self.via_fare(a as u32, x[0].push, i, j);
             if up != OUT {
                 let k = if side == 0 { 1 } else { -1 };
                 let (ox, oy) = (-HEAD[h].1 * k, HEAD[h].0 * k);
@@ -673,7 +761,7 @@ impl Router {
                 });
                 let spot = out.and_then(|n| {
                     let (s, t) = (u as i64 + ox * n, v as i64 + oy * n);
-                    if s < 0 || t < 0 { None } else { win.put(s as usize, t as usize, 0).map(|c| (n, y[0].via[c])) }
+                    if s < 0 || t < 0 { None } else { win.put(s as usize, t as usize, 0).map(|_| (n, self.via_fare(b as u32, y[0].push, s as usize, t as usize))) }
                 });
                 if let Some((n, v)) = spot.filter(|s| s.1 != OUT) {
                     for m in (0..nl).filter(|m| *m != l) {
@@ -699,10 +787,10 @@ impl Router {
             k = best[&k].1;
         }
         drawn.reverse();
-        let mut path = self.descend(win, x[1], drawn[0])?;
+        let mut path = self.descend(x[1], drawn[0])?;
         path.reverse();
         path.extend(drawn.iter().skip(1));
-        let end = self.descend(win, x[0], drawn[drawn.len() - 1])?;
+        let end = self.descend(x[0], drawn[drawn.len() - 1])?;
         path.extend(end.iter().skip(1));
         // The leads may run over the drawn part: cut the loops out.
         let mut clean: Vec<u32> = Vec::new();

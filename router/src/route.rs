@@ -349,6 +349,45 @@ impl Queue {
     }
 }
 
+/// Nets with more pads than this grow from the next pad to the tree. The other way round, a search spreads
+/// around all of the net's copper to find the nearest pad: on a ground net of 158 pads that was 40 times the
+/// work.
+const MANY: usize = 8;
+
+/// Which pad of a net of many is nearest to its tree, by distance.
+struct Spreading {
+    pads: Vec<(usize, usize)>,
+    far: Vec<u64>,
+}
+
+impl Spreading {
+    fn new(r: &Router, terms: &Vec<usize>, tree: &Vec<u32>) -> Spreading {
+        let mut s = Spreading { pads: Vec::new(), far: Vec::new() };
+        if terms.len() > MANY {
+            for &t in terms {
+                let f = &r.b.fixed[r.b.terminals[t].items[0]];
+                s.pads.push(r.g.nearest(f.x, f.y));
+                s.far.push(u64::MAX);
+            }
+            s.add(r, tree);
+        }
+        s
+    }
+
+    fn add(&mut self, r: &Router, cells: &Vec<u32>) {
+        for (p, far) in self.pads.iter().zip(self.far.iter_mut()) {
+            for &c in cells {
+                let (i, j, _) = r.g.ijl(c as usize);
+                *far = (*far).min(absdiff(i, p.0).pow(2) + absdiff(j, p.1).pow(2));
+            }
+        }
+    }
+
+    fn next(&self, done: &[bool], skipped: &[bool]) -> Option<usize> {
+        (0..self.pads.len()).filter(|k| !done[*k] && !skipped[*k]).min_by_key(|k| self.far[*k])
+    }
+}
+
 fn absdiff(a: usize, b: usize) -> u64 {
     if a < b { (b - a) as u64 } else { (a - b) as u64 }
 }
@@ -1012,6 +1051,10 @@ impl Router {
             }
             if !put {
                 boxes.push((i, j, i, j));
+                if boxes.len() > 40 {
+                    let all = boxes.iter().fold(boxes[0], |a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+                    boxes = vec![all];
+                }
             }
         }
         while boxes.len() > 12 {
@@ -1326,7 +1369,7 @@ impl Router {
 
 
 
-    fn window(&self, net: usize, margin: usize) -> (usize, usize, usize, usize) {
+    pub fn window(&self, net: usize, margin: usize) -> (usize, usize, usize, usize) {
         let mut i0 = usize::MAX;
         let mut j0 = usize::MAX;
         let mut i1 = 0;
@@ -1616,6 +1659,8 @@ impl Router {
         let near = self.window(net, 12);
         let full = (0, 0, self.g.nx - 1, self.g.ny - 1);
         let mut w = 0;
+        let mut spread = Spreading::new(self, &terms, &tree);
+        let mut skipped = vec![false; terms.len()];
         loop {
             let mut targets = Vec::new();
             if w < waypoints.len() {
@@ -1623,7 +1668,7 @@ impl Router {
             } else {
                 let mut k = 0;
                 while k < terms.len() {
-                    if !done[k] {
+                    if !done[k] && !skipped[k] {
                         for &c in &self.access[terms[k]].cells {
                             targets.push(c);
                         }
@@ -1634,7 +1679,9 @@ impl Router {
             if targets.is_empty() {
                 let mut k = 0;
                 while k < terms.len() {
-                    if !done[k] {
+                    if skipped[k] {
+                        lost += 1;
+                    } else if !done[k] {
                         let pad = self.b.fixed[self.b.terminals[terms[k]].items[0]];
                         self.nets[net].why = format!(
                             "the pad at {} has no usable grid cell (try a finer --pitch, or `lock` a wire to it)",
@@ -1660,12 +1707,9 @@ impl Router {
             // and search again, a few times.
             let mut path = None;
             let mut tries = 0;
+            let next = if w < waypoints.len() { None } else { spread.next(&done, &skipped) };
             while tries < 8 {
-                let found = match self.search(net as u32, &tree, &targets, near) {
-                    Some(p) => Some(p),
-                    None if self.near_only => None,
-                    None => self.search(net as u32, &tree, &targets, full),
-                };
+                let found = self.grow(net, &tree, &targets, next.map(|k| terms[k]), near, full);
                 match found {
                     Some(p) => match self.own_drill_clash(net, &p) {
                         Some(bad) => {
@@ -1686,6 +1730,13 @@ impl Router {
                     self.clear_own();
                     return self.route_net_inner(net);
                 }
+                None if !whole && next.is_some() => {
+                    // Only this pad is out of reach, not the others.
+                    if let Some(k) = next {
+                        skipped[k] = true;
+                    }
+                    continue;
+                }
                 None if !whole && !wires.is_empty() => {
                     lost = done.iter().filter(|d| !**d).count();
                     break;
@@ -1703,6 +1754,7 @@ impl Router {
             for &c in &path {
                 tree.push(c);
             }
+            spread.add(self, &path);
             self.mark_reached(&terms, &path, &mut done);
             if path.len() > 1 {
                 wires.push(path);
@@ -1714,6 +1766,24 @@ impl Router {
             self.nets[net].why = format!("{} of {} pads joined; there is no way to the rest", terms.len() - lost, terms.len());
         }
         true
+    }
+
+    /// The next wire of a net, from its tree to a pad: the nearest of `targets`, or from pad `one` back to the
+    /// tree if it is given.
+    fn grow(&mut self, net: usize, tree: &Vec<u32>, targets: &Vec<u32>, one: Option<usize>, near: (usize, usize, usize, usize), full: (usize, usize, usize, usize)) -> Option<Vec<u32>> {
+        let from = one.map(|t| self.access[t].cells.clone());
+        let (from, to) = match &from {
+            Some(cells) => (cells, tree),
+            None => (tree, targets),
+        };
+        let mut path = self.search(net as u32, from, to, near);
+        if path.is_none() && !self.near_only {
+            path = self.search(net as u32, from, to, full);
+        }
+        if let (Some(p), true) = (&mut path, one.is_some()) {
+            p.reverse();
+        }
+        path
     }
 
     /// Makes the next pad the one that the net grows from, if the present one leads nowhere. False once
@@ -2163,11 +2233,13 @@ impl Router {
         }
         let near = self.window(net, 12);
         let full = (0, 0, self.g.nx - 1, self.g.ny - 1);
+        let mut spread = Spreading::new(self, &terms, &tree);
+        let mut skipped = vec![false; terms.len()];
         loop {
             let mut targets = Vec::new();
             let mut k = 0;
             while k < terms.len() {
-                if !done[k] {
+                if !done[k] && !skipped[k] {
                     for &c in &self.access[terms[k]].cells {
                         targets.push(c);
                     }
@@ -2179,12 +2251,9 @@ impl Router {
             }
             let mut path = None;
             let mut tries = 0;
+            let next = spread.next(&done, &skipped);
             while tries < 8 {
-                let found = match self.search(net as u32, &tree, &targets, near) {
-                    Some(p) => Some(p),
-                    None if self.near_only => None,
-                    None => self.search(net as u32, &tree, &targets, full),
-                };
+                let found = self.grow(net, &tree, &targets, next.map(|k| terms[k]), near, full);
                 match found {
                     Some(p) => match self.own_drill_clash(net, &p) {
                         Some(bad) => {
@@ -2201,12 +2270,19 @@ impl Router {
             }
             let path = match path {
                 Some(p) => p,
-                None => break,
+                None => match next {
+                    Some(k) if !self.near_only => {
+                        skipped[k] = true;
+                        continue;
+                    }
+                    _ => break,
+                },
             };
             self.stamp_own_vias(net, &path);
             for &c in &path {
                 tree.push(c);
             }
+            spread.add(self, &path);
             self.mark_reached(&terms, &path, &mut done);
             if path.len() > 1 {
                 self.nets[net].wires.push(path);

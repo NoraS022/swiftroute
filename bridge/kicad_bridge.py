@@ -480,32 +480,86 @@ def polygon_rects(poly, step):
 
 
 class ProjectClass:
-    """A net class read from the .kicad_pro file, with the accessors of pcbnew.NETCLASS."""
+    """A net class read from the .kicad_pro file, with the accessors of pcbnew.NETCLASS. What the class leaves
+    out comes from the Default class, as in KiCad, and nothing goes below the board's own minimum (`rules`)."""
 
-    def __init__(self, d):
-        self.d = d
+    def __init__(self, d, default, rules):
+        self.d, self.default, self.rules = d, default, rules
 
-    def _nm(self, key, default):
+    def _nm(self, key, fallback, least=None):
         v = self.d.get(key)
-        return int(round((v if v is not None else default) * NM))
+        if v is None:
+            v = self.default.get(key)
+        return int(round(max(fallback if v is None else v, (self.rules.get(least) or 0) if least else 0) * NM))
 
     def GetName(self):
         return self.d["name"]
 
     def GetTrackWidth(self):
-        return self._nm("track_width", 0.2)
+        return self._nm("track_width", 0.2, "min_track_width")
 
     def GetClearance(self):
-        return self._nm("clearance", 0.2)
-
-    def GetViaDiameter(self):
-        return self._nm("via_diameter", 0.6)
+        return self._nm("clearance", 0.2, "min_clearance")
 
     def GetViaDrill(self):
-        return self._nm("via_drill", 0.3)
+        return self._nm("via_drill", 0.3, "min_through_hole_diameter")
+
+    def GetViaDiameter(self):
+        ring = int(round((self.rules.get("min_via_annular_width") or 0) * NM))
+        return max(self._nm("via_diameter", 0.6, "min_via_diameter"), self.GetViaDrill() + 2 * ring)
 
     def GetDiffPairGap(self):
         return self._nm("diff_pair_gap", 0)
+
+
+def custom_rules(board_path, layers, class_names):
+    """What the board's .kicad_dru says about whole net classes: ({class: {layer index: (least, most, best)
+    track width}}, {class: least clearance}, names of the rules left out). KiCad applies the last rule that
+    fits. Rules about parts, areas or pairs of things are left out: the routed board's DRC still sees them."""
+    path = os.path.splitext(board_path)[0] + ".kicad_dru"
+    widths, clears, left = {}, {}, []
+    if not os.path.exists(path):
+        return widths, clears, left
+    text = re.sub(r"(?m)^\s*#.*$", "", open(path).read())
+    tokens = re.findall(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()"]+', text)
+    stack = [[]]
+    for t in tokens:
+        if t == "(":
+            stack.append([])
+        elif t == ")" and len(stack) > 1:
+            e = stack.pop()
+            stack[-1].append(e)
+        elif t != ")":
+            stack[-1].append(t.strip('"') if t.startswith('"') else t)
+    size = {"mm": 1, "mil": 0.0254, "in": 25.4, "um": 0.001}
+
+    def nm(v):
+        m = re.fullmatch(r"([\d.]+)(mm|mil|in|um)?", v)
+        return int(round(float(m[1]) * size[m[2] or "mm"] * NM)) if m else None
+
+    for rule in stack[0]:
+        if not isinstance(rule, list) or len(rule) < 2 or rule[0] != "rule":
+            continue
+        get = lambda k: next((e[1:] for e in rule if isinstance(e, list) and e and e[0] == k), None)
+        cond, on = (get("condition") or [None])[0], (get("layer") or [None])[0]
+        named = re.fullmatch(r"\s*A\.(?:NetClass\s*==\s*|hasNetclass\()'([^']+)'\)?\s*", cond or "")
+        if on in ("outer", "inner"):
+            here = [k for k in range(len(layers)) if (k in (0, len(layers) - 1)) == (on == "outer")]
+        else:
+            here = [k for k, n in enumerate(layers) if on in (None, n)]
+        known = (named or not cond) and here
+        for c in [e[1:] for e in rule if isinstance(e, list) and e and e[0] == "constraint"]:
+            v = {e[0]: nm(e[1]) for e in c[1:] if isinstance(e, list) and len(e) == 2}
+            if known and c[0] == "track_width":
+                for n in [named[1]] if named else class_names:
+                    for k in here:
+                        widths.setdefault(n, {})[k] = (v.get("min"), v.get("max"), v.get("opt"))
+            elif known and c[0] == "clearance" and v.get("min") and not on:
+                for n in [named[1]] if named else class_names:
+                    clears[n] = v["min"]
+            elif c[0] in ("track_width", "clearance", "hole_clearance", "edge_clearance", "via_diameter", "annular_width", "hole_size", "disallow", "diff_pair_gap", "length", "skew"):
+                left.append(rule[1])
+    return widths, clears, sorted(set(left))
 
 
 def project_classes(board_path):
@@ -514,7 +568,9 @@ def project_classes(board_path):
     if not os.path.exists(pro):
         return {}, [], {}
     ns = json.load(open(pro)).get("net_settings", {})
-    classes = {c["name"]: ProjectClass(c) for c in ns.get("classes", [])}
+    rules = project_setting(board_path, "rules") or {}
+    default = next((c for c in ns.get("classes", []) if c["name"] == "Default"), {})
+    classes = {c["name"]: ProjectClass(c, default, rules) for c in ns.get("classes", [])}
     prio = {c["name"]: c.get("priority", 1 << 30) for c in ns.get("classes", [])}
     patterns = [(p["pattern"], p["netclass"], prio.get(p["netclass"], 1 << 30)) for p in ns.get("netclass_patterns") or []]
     return classes, patterns, ns.get("netclass_assignments") or {}
@@ -700,8 +756,21 @@ def export(args):
             used.setdefault(cname, (kclasses[cname], kclasses[cname].GetTrackWidth(), cname))
             net_class[n] = cname
 
-    widths = [w for (_, w, _) in used.values()]
-    clrs = [c.GetClearance() for (c, _, _) in used.values()]
+    own_widths, own_clears, left_out = custom_rules(args.board, names, list(kclasses))
+    if left_out:
+        print(f"custom rules not used, check them with KiCad's DRC: {', '.join(left_out)}", flush=True)
+
+    def width_on(base, width, k):
+        """A class's track width on a layer, with the board's custom rules."""
+        least, most, best = own_widths.get(base, {}).get(k, (None, None, None))
+        w = max(best or width, width if width > used_width[base] else 0)   # more for a current stays more
+        w = min(w, most) if most else w
+        return max(w, least) if least else w
+
+    used_width = {b: c.GetTrackWidth() for (c, _, b) in used.values()}
+    clear_of = lambda c, base: own_clears.get(base, c.GetClearance())
+    widths = [width_on(b, w, k) for (_, w, b) in used.values() for k in range(nl)]
+    clrs = [clear_of(c, b) for (c, _, b) in used.values()]
     pitch, gx, gy = choose_grid(pads, lx, ly, min(widths), min(clrs), edge_clr, args.pitch)
 
     o = Out()
@@ -721,8 +790,11 @@ def export(args):
         o.add("layer", name, d, *(["plane"] if k in plane_layers else []))
     noisy, quiet = set(args.noisy), set(args.quiet)
     for key, (c, width, base) in used.items():
-        words = ["class", safe_name(key), "width", width, "clearance", c.GetClearance(),
+        words = ["class", safe_name(key), "width", width_on(base, width, 0), "clearance", clear_of(c, base),
                  "via", c.GetViaDiameter(), c.GetViaDrill()]
+        for k in range(1, nl):
+            if width_on(base, width, k) != width_on(base, width, 0):
+                words += ["layer_width", k, width_on(base, width, k)]
         if c.GetDiffPairGap() > 0:
             words += ["gap", c.GetDiffPairGap()]
         words += ["priority", prio.get(base, prio.get(key, 0))]
@@ -1091,6 +1163,34 @@ def pour_ground(board, name):
     zone.SetAssignedPriority(0)
     zone.thisown = 0
     board.Add(zone)
+    # Drawn openings in the solder mask lay copper bare: no ground there unless they bare ground alone.
+    shapes = [g for fp in board.GetFootprints() for g in fp.GraphicalItems()] + list(board.GetDrawings())
+    pads = [p for fp in board.GetFootprints() for p in fp.Pads()]
+    for mask, copper in ((pcbnew.F_Mask, pcbnew.F_Cu), (pcbnew.B_Mask, pcbnew.B_Cu)):
+        for g in shapes:
+            if not g.IsOnLayer(mask) or not hasattr(g, "TransformShapeToPolygon"):
+                continue
+            poly = pcbnew.SHAPE_POLY_SET()
+            g.TransformShapeToPolygon(poly, mask, 100_000, 5000, pcbnew.ERROR_OUTSIDE)   # copper at its very edge counts too
+            poly.Simplify()
+            box = poly.BBox()
+            if poly.OutlineCount() == 0 or {p.GetNetname() for p in pads if p.IsOnLayer(copper) and p.GetBoundingBox().Intersects(box)} == {name}:
+                continue
+            for pts in outlines_of(poly):
+                area = pcbnew.ZONE(board)
+                area.SetIsRuleArea(True)
+                area.SetZoneName("mask opening")
+                area.SetDoNotAllowTracks(False)
+                area.SetDoNotAllowVias(False)
+                area.SetDoNotAllowPads(False)
+                area.SetDoNotAllowFootprints(False)
+                (getattr(area, "SetDoNotAllowZoneFills", None) or area.SetDoNotAllowCopperPour)(True)
+                area.SetLayer(copper)
+                area.Outline().NewOutline()
+                for x, y in pts:
+                    area.Outline().Append(int(x), int(y))
+                area.thisown = 0
+                board.Add(area)
 
 
 def import_routes(args):

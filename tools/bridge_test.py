@@ -5,7 +5,7 @@
 Compares the pieces that `kicad_bridge.py export` writes with KiCad's own polygon of each pad: the pieces
 must cover all of the copper, and every piece that a track may land on must lie on it. Without arguments it
 draws a board of awkward pads: off-centre, turned, notched, trapezoid, chamfered. Needs KiCad's Python module."""
-import gc, importlib.util, math, os, random, sys
+import gc, importlib.util, json, math, os, random, sys, tempfile
 
 import pcbnew
 
@@ -123,6 +123,23 @@ def areas(rng):
     return True
 
 
+def rules():
+    """Sizes that a net class leaves out, the board's minimums, and custom rules about whole classes."""
+    with tempfile.TemporaryDirectory() as d:
+        f = os.path.join(d, "b.kicad_pcb")
+        json.dump({"net_settings": {"classes": [{"name": "Default", "track_width": 0.18, "clearance": 0.1, "via_diameter": 0.5, "via_drill": 0.3}, {"name": "A"}, {"name": "B", "clearance": 0.3}]},
+                   "board": {"design_settings": {"rules": {"min_clearance": 0.11, "min_via_annular_width": 0.15}}}}, open(os.path.join(d, "b.kicad_pro"), "w"))
+        open(os.path.join(d, "b.kicad_dru"), "w").write("""(version 1)
+# a comment
+(rule "thin inside" (layer inner) (condition "A.NetClass == 'A'") (constraint track_width (min 0.1mm) (max 0.12mm)))
+(rule wide (condition "A.NetClass == 'B'") (constraint clearance (min 20mil)))
+(rule "near U1" (condition "A.memberOfFootprint('U1')") (constraint clearance (min 0.1mm)))""")
+        c = bridge.project_classes(f)[0]
+        got = [(c[n].GetTrackWidth(), c[n].GetClearance(), c[n].GetViaDiameter()) for n in "AB"]
+        return got == [(180_000, 110_000, 600_000), (180_000, 300_000, 600_000)] and bridge.custom_rules(f, ["F.Cu", "In1.Cu", "B.Cu"], list(c)) == (
+            {"A": {1: (100_000, 120_000, None)}}, {"B": 508_000}, ["near U1"])
+
+
 def main():
     boards = [(f, pcbnew.LoadBoard(f)) for f in sys.argv[1:]] or [("awkward pads", awkward())]
     rng, wrong = random.Random(1), 0
@@ -146,6 +163,9 @@ def main():
     if not areas(rng):
         wrong += 1
         print("an area's boxes don't match it")
+    if not rules():
+        wrong += 1
+        print("net classes or custom rules are read wrongly")
     print("FAIL" if wrong else "ok")
     sys.stdout.flush()
     os._exit(1 if wrong else 0)

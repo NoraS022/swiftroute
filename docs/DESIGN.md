@@ -69,7 +69,7 @@ The algorithms come from a literature pass. Sources are named where they matter.
   - layer preferences;
   - crosstalk (noisy and quiet classes);
   - the agent's `avoid` boxes.
-- **Multi-pin nets.** A Steiner tree is grown one pad at a time from the tree so far: maze routing to the nearest unconnected pad, as in Lee and Hightower style routers. This gives near-Steiner lengths without a separate Steiner solver.
+- **Multi-pin nets.** A Steiner tree is grown one pad at a time from the tree so far: maze routing to the nearest unconnected pad, as in Lee and Hightower style routers. This gives near-Steiner lengths without a separate Steiner solver. With more than 8 pads the search runs the other way, from the pad nearest to the tree back to it: spreading around all of a ground net's copper for each next pad took most of the time on boards without a ground pour (a board of 531 connections went from over 15 minutes to 15 s).
 - **Negotiated congestion** (PathFinder, McMurchie and Ebeling 1995, and its descendants in FPGA and PCB routing):
   - Every net is routed allowing overlaps.
   - Overlapping cells get a *present* cost that grows each iteration (×1.2) and a *history* cost that accumulates (100 per iteration a cell stays shared, as much as a grid step; 30 settled about two nets fewer on BLDC over four seeds).

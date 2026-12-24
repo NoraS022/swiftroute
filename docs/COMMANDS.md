@@ -95,6 +95,8 @@ spice METRICS.txt OUT.lib --board BOARD.kicad_pcb --map OUT.wb.json
 spice-eval CAND_DIR... --board BOARD.kicad_pcb --map OUT.wb.json [--top N]
 ```
 
+`export` reads track, clearance and via sizes from the project's net classes. What a class leaves out comes from Default, and nothing goes below the board's minimums. From the board's custom rules (`.kicad_dru`) it takes track widths and clearances for whole net classes, on all or some layers. It names the rules it can't use; KiCad's DRC still checks those on the routed board.
+
 `import` writes a new board and leaves the input alone. `--ground NET` also pours that net over what is left free on every copper layer, below any zones that are there, so fast signals get ground beneath them. Pads keep the tracks they have; the pour joins those and the vias. Export options:
 
 | Option | Meaning | Default |
