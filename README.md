@@ -72,7 +72,7 @@ An experiment that works, by one author, not yet used for a board that was made.
 
 On the 80 BLDC nets that Freerouting 2.4.1 also finished, SwiftRoute used 86 vias and Freerouting 116.
 
-**Against nine other open-source routers** on 16 boards, SwiftRoute now gets 15 clean in KiCad; KiCadRoutingTools and trouting get 14. Those boards were also used to fix it: its first attempt got 11. On nine public boards it had never seen, it got 4 clean at first and 7 after more fixes, against 5 and 4 for those two under the same limits (300 s, 1.5 GB). It uses the least memory (114 MB in the middle case) and the fewest vias. Boards with very tight fine-pitch chips can still end with a few connections open.
+**Against nine other open-source routers** on 16 boards, SwiftRoute gets 15 clean in KiCad; KiCadRoutingTools and trouting get 14. It uses the least memory (83 MB in the middle case), the least CPU time and the fewest vias, and holds differential pairs together best. Those boards were also used to improve it. Of four large boards that it had never seen, it got two clean at first sight and left 2 and 3 connections open on the others. fastroute is quicker on small boards. Boards with very tight fine-pitch chips can still end with a few connections open.
 
 **How far to trust it.** The checker's code was formally proved to meet its specification, with proofs that aren't part of this repository. `cargo test` compares it with a second, plainly written copy of that specification on millions of cases. The router is ordinary safe Rust with no claim beyond that. Run KiCad's DRC on every finished board.
 

@@ -541,3 +541,44 @@ Five seeds that each left one connection open now finish by themselves through t
 3. **cm4-lvds-adapter**: solder-mask errors at one pad whose mask opening is smaller than its copper.
 4. **cm5io**: memory grows with the number of net classes, seven here, times the size of the board.
 5. **DSN** can't carry copper text or mask openings. Use the KiCad bridge when the board is in KiCad.
+
+## Pairs, speed and large boards, 2026-12-24, evening
+
+Commits 206355a to 4afbd54, judged as before. The other routers' rows are the ones measured above.
+
+| 16 known boards | Clean | Connections | KiCad errors | Vias | Time, median / total | CPU time | Memory, median / highest |
+|---|---|---|---|---|---|---|---|
+| **SwiftRoute, bridge** | **15** | **99.9%** | **0** | **1×** | 5.6 / **134 s** | **129 s** | **83 / 227 MB** |
+| SwiftRoute, DSN | 12 | 99.8% | 22 | 0.98× | 5.6 / 169 s | 165 s | 80 / 283 MB |
+| KiCadRoutingTools | 14 | 99.2% | 13 | 1.80× | 23.4 / 664 s | 659 s | 589 / 1,331 MB |
+| trouting | 14 | 98.1% | 12 | 1.50× | 18.0 / 418 s | 3,011 s | 2,831 / 3,934 MB |
+| TraceMaker | 12 | 99.2% | 1 | 1.37× | 121.5 / 2,305 s | 6,057 s | 2,260 / 3,852 MB |
+| fastroute | 10 | 98.2% | 47 | 1.31× | **3.8** / 231 s | 865 s | 803 / 1,258 MB |
+| Freerouting | 8 | 99.5% | 67 | 1.40× | 12.4 / 493 s | 1,369 s | 1,320 / 2,587 MB |
+
+With file conversion the median is 6.5 s (19 s before). The machine was probably less busy than during the other routers' runs: the same version took 203 s in total two hours earlier.
+
+| Signal quality, public boards, medians | Pairs side by side | Length mismatch | Fast signals over ground |
+|---|---|---|---|
+| **SwiftRoute** | **71%** (9% before) | **0.08 mm** (0.67) | 0%, or 91% with `import --ground` |
+| KiCadRoutingTools | 44% | 0.15 mm | **94%** |
+| Routed by a person | 90% | 0.18 mm | 88% |
+
+**Electrical score:** 6 of 440 checks over their limit with a spec. Without one 80 of 440 (70 before) and 9.7 W of copper loss (6.4 before, KiCadRoutingTools 6.6), nearly all of the rise on motor4.
+
+**Boards never routed before, 900 s, 1.5 GB**
+
+| First sight of version | Board (connections) | SwiftRoute | KiCadRoutingTools | trouting |
+|---|---|---|---|---|
+| 206355a | tiliqua-motherboard (531) | nothing written | out of memory | time limit |
+| | stm32h7-hdmi-sodimm (567) | 200 err | out of memory | 199 err |
+| | discretesim-hwtest (582) | clean | 2 open | clean |
+| | kintex-pcie (706) | 8 open | out of memory | time limit |
+| b36c26d | buildbotics-controller (890) | **clean**, 573 s | out of memory | out of memory |
+| | emberone (1,125) | **clean**, 182 s | out of memory | time limit |
+| | stmp157-som-evb | 2 open, time limit | out of memory | time limit |
+| | imx8mp-som-evb | 3 open | out of memory | out of memory |
+
+The first four taught the fixes in b36c26d and are all clean since. The memory cap decided most of the other two routers' results here; they were not tried with more. cm5io, too big for 1.5 GB before, is clean in 979 MB.
+
+**Still open:** rp2040-devboard (3 open), rp2350-pico2-bb48 (12), cvbs-mipi-bridge (1), cm4-lvds-adapter (5 mask errors). From DSN, copper text and mask openings are missing.
