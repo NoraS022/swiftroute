@@ -21,7 +21,7 @@ SwiftRoute is a small, independent PCB router with no UI. You keep designing in 
 | [docs/FORMATS.md](docs/FORMATS.md) | every file format and hint |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | when something goes wrong |
 | [docs/DESIGN.md](docs/DESIGN.md) | the algorithms, the research, and what the checker guarantees |
-| [docs/BENCHMARK.md](docs/BENCHMARK.md) | results, also against Freerouting |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | results, also against nine other open-source routers |
 
 ```
 bridge/    KiCad to SwiftRoute and back: export, import, DRC, SPICE estimates (Python, pcbnew)
@@ -72,7 +72,11 @@ An experiment that works, by one author, not yet used for a board that was made.
 
 On the 80 BLDC nets that Freerouting 2.4.1 also finished, SwiftRoute used 86 vias and Freerouting 116.
 
+**Against nine other open-source routers** on 16 boards, SwiftRoute got 11 clean in KiCad; KiCadRoutingTools and trouting got 14. It used the least memory (113 MB in the middle case) and, overall, the fewest vias. Of the ten public boards it got 5 clean, the best two 8.
+
 **How far to trust it.** The checker's code was formally proved to meet its specification, with proofs that aren't part of this repository. `cargo test` compares it with a second, plainly written copy of that specification on millions of cases. The router is ordinary safe Rust with no claim beyond that. Run KiCad's DRC on every finished board.
+
+**Known fault:** the KiCad bridge misplaces pads whose copper isn't centred on their anchor point, such as those of the Raspberry Pi Pico footprint. The router can then short them, and the checker, reading the same file, says clean. KiCad's DRC finds it.
 
 ## License
 

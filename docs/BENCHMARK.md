@@ -39,6 +39,8 @@ Those Freerouting numbers come from the Agent Bud project's notes. The same-day 
 
 ## Head-to-head with Freerouting 2.4.1, 2026-12-21
 
+**Out of date:** Freerouting 2.6.0 is much faster than the 2.4.1 used here. See [the comparison of 2026-12-24](#against-the-other-open-source-routers-2026-12-24).
+
 Same machine (i5-13600KF, 14 cores / 20 threads), same placements, judged the same way: a copy of each result, zones refilled, `kicad-cli pcb drc --severity-all`. No extra GND pours were added for either router. Runtime and memory come from `tools/measure.py`, which samples the whole process tree from /proc every 0.25 s. Average cores is CPU time ÷ wall time. Freerouting ran with `-mp 100` and a 5 GB memory cap; its default thread count here is 19 (`-mt`).
 
 | Run | Nets complete | Unconnected items | DRC errors | Track | Vias on routed nets | Wall | CPU | Avg cores | Peak threads | Peak / mean memory |
@@ -333,3 +335,139 @@ BLDC v3 from its DSN file with `--edge 0.4 --route-planes --plane-only In1.Cu`, 
 - **Same input, same instructions:** from the same board and spec, the DSN reader and the KiCad bridge give every net the same wanted widths, layer prices and starting width.
 - **Checked in KiCad (seed 2 with the file):** all 2,835 pieces arrived exactly; 0 of 11,089 copper pairs too close, no holes too close, nothing beyond the edge rule or in a keepout. KiCad's full DRC was not run.
 - **The empty form changes nothing:** on all 25 DSN files at hand, a board imported with it is routed from the same data as without.
+
+## Against the other open-source routers, 2026-12-24
+
+SwiftRoute at commit 9355828, unchanged, against nine other routers on 16 boards. These are first attempts: nothing in SwiftRoute was tuned on these results, and the faults they showed are listed below.
+
+**Method**
+
+- **Boards:** all ten boards with 200 connections or fewer from Koppar's public [autorouter-bench](https://github.com/Koppar-AI/autorouter-bench), and six boards from `tools/randboard.py`. Both sets were picked before any result was seen. Tracks and pours were removed; parts stayed in place.
+- **Judge:** KiCad's DRC, with the board's own rules restored first. Only errors that the unrouted board doesn't have are counted. "Clean" means every connection made and no such error.
+- **Limits:** 300 s per board, one job at a time, on an i5-13600KF. Memory was capped at 1.5 GB. Runs that this cap stopped or slowed (TraceMaker, trouting, kicad-tools, Freerouting) were repeated with 4 GB, and the repeat is what counts here.
+- **Settings:** each router's defaults plus the board's own track, via and clearance sizes. One run per board.
+- **Measured:** wall time, CPU time and memory of the whole process tree (`tools/measure.py`'s method).
+
+### Overall, 16 boards, 2,245 connections
+
+| Router | Clean boards: public / random / all | Connections made | DRC errors: copper / solder mask | Vias, against SwiftRoute | Track, against SwiftRoute |
+|---|---|---|---|---|---|
+| KiCadRoutingTools 376728b | **8** / 6 / **14** | **99.2%** | 13 / 0 | 1.84× | 1.02× |
+| trouting e795e70 | **8** / 6 / **14** | 98.1% | **0** / 12 | 1.57× | 1.02× |
+| TraceMaker 0.12.1 | 7 / 5 / 12 | **99.2%** | 1 / 0 | 1.42× | 1.04× |
+| **SwiftRoute, KiCad bridge** | 5 / 6 / 11 | 93.0% | 19 / 23 | **1×** | **1×** |
+| **SwiftRoute, from DSN** | 5 / 6 / 11 | 85.9% | 2 / 10 | 1.02× | **1×** |
+| fastroute 0.2.0 | 4 / 6 / 10 | 96.8% | 12 / 23 | 1.40× | 1.16× |
+| Freerouting 2.6.0 | 2 / 4 / 6 | 98.5% | 40 / 14 | 1.57× | 1.15× |
+| Kelvin 0.2.3 | 2 / 1 / 3 | 94.0% | **0** / 0 | 1.47× | 1.22× |
+| tscircuit 0.0.1192 | 0 / 0 / 0 | 96.7% | 2,696 / 240 | 1.84× | 1.23× |
+| kicad-tools 32aa03d | 0 / 0 / 0 | 60.7% | 72 / 14 | – | – |
+
+Vias and track are compared only on boards that both routers connected fully. KiCadRoutingTools pours its own ground plane, which costs vias and saves track.
+
+### Resources
+
+| Router | Routing time, median / total | With file conversion, median | CPU time, total | Cores, average | Peak memory, median / highest |
+|---|---|---|---|---|---|
+| fastroute | **3.3** / 280 s | **3.5 s** | 994 s | 3.6 | 723 / 1,275 MB |
+| **SwiftRoute, from DSN** | 7.4 / **251 s** | 7.7 s | **247 s** | 1.0 | 114 / **153 MB** |
+| **SwiftRoute, KiCad bridge** | 8.1 / 318 s | 16.1 s | 313 s | 1.0 | **113** / 195 MB |
+| tscircuit | 11.8 / 541 s | 12.3 s | 746 s | 1.4 | 464 / 692 MB |
+| Freerouting | 12.9 / 1,174 s | 13.1 s | 2,775 s | 2.4 | 1,261 / 3,582 MB |
+| trouting | 18.0 / 418 s | 18.0 s | 3,011 s | 7.2 | 2,831 / 3,934 MB |
+| KiCadRoutingTools | 23.4 / 664 s | 23.4 s | 659 s | 1.0 | 589 / 1,331 MB |
+| Kelvin | 35.2 / 554 s | 35.8 s | 677 s | 1.2 | 245 / 1,168 MB |
+| TraceMaker (also uses the GPU, not counted) | 121.5 / 2,305 s | 121.5 s | 6,057 s | 2.6 | 2,260 / 3,852 MB |
+| kicad-tools | 289.7 / 4,016 s | 289.7 s | 3,996 s | 1.0 | 1,578 / 2,304 MB |
+
+The bridge's export takes 1.6 to 25 s. The DSN files were written beforehand by KiCad and that time isn't counted for any router. Routers that open the KiCad file themselves have reading, and in some cases their own DRC, inside their routing time. trouting uses more memory when it is allowed more attempts side by side: under 1.5 GB it gave almost the same routes, with a median of 32 s.
+
+### Board by board
+
+"err" counts DRC errors.
+
+| Board (connections) | KiCadRoutingTools | trouting | TraceMaker | SwiftRoute, bridge | SwiftRoute, DSN | fastroute | Freerouting | Kelvin | tscircuit | kicad-tools |
+|---|---|---|---|---|---|---|---|---|---|---|
+| water-level-monitor (52) | clean | clean | clean | clean | clean | clean | clean | clean | 24 err | 1 open, 1 err |
+| dual-ipex-csi-interposer (85) | 3 open | clean | clean | clean | clean | clean | 4 err | 10 open | 17 err | 46 open |
+| si-test-board (107) | clean | 12 err | 5 open | 10 err | 10 err | 23 err | 14 err | 20 open | 43 open, 43 err | 103 open |
+| pic-programmer (125) | clean | clean | 4 open | 2 err | 2 err | 4 err | 1 err | clean | 87 err | 10 open |
+| rp2040-devboard (135) | 16 open, 13 err | 43 open | 9 open | 119 open | 112 open | 14 open | 11 open, 20 err | 22 open | 1171 err | 91 open, 4 err |
+| ecp5-bga381-ft2232 (144) | clean | clean | clean | clean | clean | clean | clean | 1 open | 25 open, 36 err | 5 open |
+| rp2040-minimal (150) | clean | clean | clean | clean | clean | 8 open, 6 err | 1 err | 17 open | 176 err | 21 open |
+| ender3-loadcell (157) | clean | clean | clean | 38 open | 120 open | 32 open | 2 err | 18 open | 71 err | 95 open, 2 err |
+| pico-vga (180) | clean | clean | clean | 30 err | clean | clean | 3 err | 7 open | 80 err | 94 open, 31 err |
+| pmod-i3c-sensor (182) | clean | clean | clean | clean | 84 open | 18 open, 2 err | 22 open, 6 err | 23 open | 5 open, 92 err | 93 open, 3 err |
+| motor3 (141) | clean | clean | clean | clean | clean | clean | clean | 5 open | 215 err | 6 open, 4 err |
+| power3 (126) | clean | clean | clean | clean | clean | clean | clean | clean | 212 err | 4 open, 4 err |
+| sensor3 (170) | clean | clean | 1 err | clean | clean | clean | 1 err | 3 open | 247 err | 80 open, 11 err |
+| motor4 (166) | clean | clean | clean | clean | clean | clean | clean | 4 open | 107 err | 77 open, 4 err |
+| power4 (162) | clean | clean | clean | clean | clean | clean | 2 err | 1 open | 131 err | 83 open, 18 err |
+| sensor4 (163) | clean | clean | clean | clean | clean | clean | clean | 4 open | 227 err | 73 open, 4 err |
+
+No router got rp2040-devboard clean.
+
+### Electrical score, the six random boards
+
+Scored by `tools/elec.py` against each board's spec. Only "SwiftRoute with the spec" was shown the spec; no other router here can read one.
+
+| Router | Checks over their limit | Drop | Heat | Noise | Copper loss |
+|---|---|---|---|---|---|
+| **SwiftRoute with the spec** | **4 of 440** | **0** | **0** | **1** | **0.44 W** |
+| SwiftRoute, bridge | 70 of 440 | 18 | 27 | 6 | 6.38 W |
+| SwiftRoute, DSN | 73 of 440 | 21 | 26 | 4 | 6.75 W |
+| KiCadRoutingTools | 81 of 428 | 23 | 25 | 4 | 6.62 W |
+| trouting | 96 of 440 | 16 | 33 | 11 | 10.16 W |
+| TraceMaker | 100 of 440 | 22 | 33 | 6 | 10.22 W |
+| fastroute | 104 of 440 | 21 | 33 | 5 | 12.16 W |
+| tscircuit | 104 of 440 | 24 | 34 | 9 | 18.99 W |
+| Freerouting | 117 of 440 | 22 | 36 | 7 | 13.70 W |
+
+Left out: Kelvin and kicad-tools, which left connections open that then can't be scored. The spec costs SwiftRoute 22% more vias and takes the median from 8.2 to 14.3 s.
+
+### Signal quality, the public boards
+
+Measured by Koppar's `quality.py`; medians over the boards each router connected fully, so the rows don't cover the same boards.
+
+| | Boards | Fast signals over ground | Pairs kept side by side | Length mismatch in pairs | Path to decoupling capacitors |
+|---|---|---|---|---|---|
+| The original, routed by a person | 10 | 87.5% | **90.0%** | 0.18 mm | 3.37 mm |
+| KiCadRoutingTools | 8 | **94.4%** | 43.7% | **0.15 mm** | **3.34 mm** |
+| trouting | 9 | 0.4% | 16.5% | 0.20 mm | 4.81 mm |
+| TraceMaker | 7 | 0.6% | 15.8% | 0.71 mm | 3.58 mm |
+| **SwiftRoute, bridge** | 8 | 0% | 14.2% | 0.50 mm | 5.00 mm |
+| **SwiftRoute, DSN** | 7 | 0% | 8.1% | 0.38 mm | 10.47 mm |
+| Freerouting | 8 | 0.8% | 0% | 0.80 mm | 5.25 mm |
+| fastroute | 6 | 0.7% | 0% | 2.76 mm | 30.75 mm |
+
+"Over ground" mostly shows who pours a ground plane. The pours were removed from the boards and only KiCadRoutingTools adds one back.
+
+### What SwiftRoute got wrong
+
+1. **Shorts that its own checker calls clean** (pico-vga, 13 shorts and 17 errors that go with them; pic-programmer, 1 short). `pad_shape` in `bridge/kicad_bridge.py` puts a pad's copper at its anchor point. When the copper sits to one side, as on 43 pads of the Pico footprint, the router and the checker both look in the wrong place. pico-vga is clean from DSN. pic-programmer has the short from DSN too; the cause there isn't confirmed.
+2. **Pins 0.4 mm apart** (rp2040-devboard, ender3-loadcell). The grid has no legal point at some pads, so their nets stay open. On rp2040-devboard, 0.2 mm tracks with 0.2 mm clearance leave no slack at all, and the chip is turned 45°.
+3. **Solder-mask openings are ignored** (si-test-board). Tracks pass where KiCad reports a solder-mask bridge.
+
+### Read these numbers with care
+
+- **The random boards favour SwiftRoute:** they come from this project's own generator, and SwiftRoute was developed on others like them. The public boards are the fairer test.
+- **The electrical score favours it too:** the measure and its limits were written for this project.
+- **Small set:** 16 boards of at most 182 connections, one run each. Large boards were not tried.
+- **Busy machine:** the load averaged 6 to 10 on 20 threads. CPU time is steadier than wall time.
+- **Converted input:** tscircuit works from its own format. Some of its errors may come from the conversion.
+- **The earlier Freerouting comparison is out of date.** It used 2.4.1. Version 2.6.0 is much faster, and BLDC and Agent Bud have not been rerun with it.
+
+### Not compared
+
+| Router | Why |
+|---|---|
+| [topola](https://codeberg.org/topola/topola) 2d92f8d | its command line routes one layer; no result on the smallest board after 315 s |
+| [route-rnd](http://www.repo.hu/projects/route-rnd/) 0.9.3 | the topological methods crashed or failed, on its own demo too; `horver` took part on five two-layer boards, wrote a result for two and finished none |
+| [OrthoRoute](https://github.com/bbenchoff/OrthoRoute) | needs an export from a running KiCad window, and is built for large GPUs |
+| OpenAutoRouter | research code with its own input format; it also places parts |
+| C-PCB, gridrouter, embeddedci pcb-router | no KiCad or DSN input that could be used as it is |
+| metalrouter | needs an Apple GPU |
+| lamina | found, not tried |
+| KiCad | has no router for whole boards |
+
+Links: [KiCadRoutingTools](https://github.com/drandyhaas/KiCadRoutingTools), [trouting](https://github.com/TommyHolt/trouting), [TraceMaker](https://github.com/DingoOz/TraceMaker), [fastroute](https://github.com/parisxmas/fastroute), [Freerouting](https://github.com/freerouting/freerouting), [Kelvin](https://github.com/hridaya423/kelvin), [tscircuit](https://github.com/tscircuit/tscircuit-autorouter), [kicad-tools](https://github.com/2AMLogic/kicad-tools).
