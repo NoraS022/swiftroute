@@ -338,6 +338,8 @@ BLDC v3 from its DSN file with `--edge 0.4 --route-planes --plane-only In1.Cu`, 
 
 ## Against the other open-source routers, 2026-12-24
 
+> **The rows for Freerouting, fastroute and "SwiftRoute, from DSN" are wrong on the public boards.** Their DSN files were exported without the project file, so they carried KiCad's default rules (0.2 mm tracks and clearances) in place of the board's own on eight of the ten boards. A rerun with correct files is under way.
+
 SwiftRoute at commit 9355828, unchanged, against nine other routers on 16 boards. These are first attempts: nothing in SwiftRoute was tuned on these results, and the faults they showed are listed below.
 
 **Method**
