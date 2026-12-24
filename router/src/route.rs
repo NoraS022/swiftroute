@@ -277,19 +277,21 @@ fn way(dx: u64, dy: u64, e: (u64, u64, u64)) -> u64 {
 /// (`GRAIN`), which costs a path nothing that matters, and within a bucket the newest comes first,
 /// so the search runs ahead instead of filling ties.
 struct Queue {
-    buckets: Vec<Vec<(u64, u32)>>,
-    last: u64,
-    /// Which buckets hold something: bit b for bucket b, bucket 64 aside.
+    buckets: Vec<Vec<(u32, u32)>>,
+    last: u32,
+    /// Which buckets hold something: bit b for bucket b.
     held: u64,
 }
 
 const GRAIN: u32 = 4;
+/// Entries of room that a bucket keeps between searches. One search over a whole board can fill it with millions.
+const KEEP: usize = 1 << 14;
 
 impl Queue {
     fn new() -> Queue {
         let mut buckets = Vec::new();
         let mut b = 0;
-        while b < 64 {
+        while b < 33 {
             buckets.push(Vec::new());
             b += 1;
         }
@@ -299,17 +301,18 @@ impl Queue {
     fn clear(&mut self) {
         for b in self.buckets.iter_mut() {
             b.clear();
+            b.shrink_to(KEEP);
         }
         self.last = 0;
         self.held = 0;
     }
 
     fn push(&mut self, price: u64, c: u32) {
-        let mut key = price >> GRAIN;
+        let mut key = (price >> GRAIN).min(u32::MAX as u64 - 1) as u32;
         if key < self.last {
             key = self.last;
         }
-        let b = 64 - (key ^ self.last).leading_zeros() as usize;
+        let b = 32 - (key ^ self.last).leading_zeros() as usize;
         self.buckets[b].push((key, c));
         self.held |= 1u64 << b;
     }
@@ -323,7 +326,7 @@ impl Queue {
             let b = self.held.trailing_zeros() as usize;
             let mut moved = std::mem::take(&mut self.buckets[b]);
             self.held &= !(1u64 << b);
-            let mut low = u64::MAX;
+            let mut low = u32::MAX;
             for e in &moved {
                 if e.0 < low {
                     low = e.0;
@@ -331,7 +334,7 @@ impl Queue {
             }
             self.last = low;
             for e in &moved {
-                let b = 64 - (e.0 ^ low).leading_zeros() as usize;
+                let b = 32 - (e.0 ^ low).leading_zeros() as usize;
                 self.buckets[b].push(*e);
                 self.held |= 1u64 << b;
             }
@@ -343,7 +346,7 @@ impl Queue {
             self.held &= !1;
         }
         match e {
-            Some((key, c)) => Some((key << GRAIN, c)),
+            Some((key, c)) => Some(((key as u64) << GRAIN, c)),
             None => None,
         }
     }
