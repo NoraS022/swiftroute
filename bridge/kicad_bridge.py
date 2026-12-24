@@ -245,6 +245,22 @@ class Out:
     def add(self, *words):
         self.lines.append(" ".join(str(w) for w in words))
 
+    def shift(self):
+        """Copper may lie beyond the board's top or left edge, and the router takes no negative numbers:
+        moves the file's corner so that there are none. Returns how far, as (x, y)."""
+        at = {"origin": 1, "area": 1, "grid": 1, "hole": 1, "keepout": 2, "guard": 2, "hum": 2, "pad": 3, "item": 3}
+        rows = [(k, l.split()) for k, l in enumerate(self.lines) if l.split()[0] in at]
+        less = [max([0] + [-int(w[at[w[0]] + a]) for _, w in rows if w[0] != "origin"]) for a in (0, 1)]
+        if less == [0, 0]:
+            return 0, 0
+        less = [-(-v // NM) * NM for v in less]
+        for k, w in rows:
+            i = at[w[0]]
+            for j in range(i, i + (4 if w[0] == "area" else 2)):
+                w[j] = str(int(w[j]) + (-1 if w[0] == "origin" else 1) * less[(j - i) % 2])
+            self.lines[k] = " ".join(w)
+        return tuple(less)
+
 
 # ---------------------------------------------------------------- export
 
@@ -1005,6 +1021,8 @@ def export(args):
                 o.add("keepout", all_copper, (lx(x0) + lx(x1)) // 2, (ly(y0) + ly(y1)) // 2,
                       (x1 - x0 + 1) // 2, (y1 - y0 + 1) // 2, "novia")
 
+    dx, dy = o.shift()
+    mapping["origin"] = [ox - dx, oy - dy]
     with open(args.out, "w") as f:
         f.write("\n".join(o.lines) + "\n")
     with open(args.out + ".json", "w") as f:

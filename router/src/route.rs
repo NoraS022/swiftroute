@@ -93,6 +93,9 @@ pub struct Params {
     pub shake: u32,
     /// The most other nets one `shake` move may disturb.
     pub shake_victims: u32,
+    /// The most work `shake` may do, in millions of cells looked at: it only saves vias, and on a crowded
+    /// board of many layers it could take ten times as long as all the rest.
+    pub shake_work: u64,
 }
 
 impl Params {
@@ -119,6 +122,7 @@ impl Params {
             trim_wrong: 5,
             shake: 4,
             shake_victims: 3,
+            shake_work: 600,
         }
     }
 }
@@ -156,6 +160,8 @@ pub struct Router {
     pub access: Vec<Access>,
     /// How many pads the net being routed has tried to grow from.
     roots_tried: usize,
+    /// Cells that the searches have looked at so far: work, counted so that it is the same on every machine.
+    pub work: u64,
     pub p: Params,
     pub hints: Hints,
     pub iter: u32,
@@ -393,6 +399,7 @@ impl Router {
             nets,
             access: Vec::new(),
             roots_tried: 0,
+            work: 0,
             p,
             hints,
             iter: 0,
@@ -1034,7 +1041,9 @@ impl Router {
             tracks[c] > (if self.local_on { own_tracks[c] } else { 0 })
         };
         let mut found = NONE;
+        let mut looked = 0;
         while let Some((f, c32)) = heap.pop() {
+            looked += 1;
             if f > self.limit {
                 break; // no way within the price allowed
             }
@@ -1158,6 +1167,7 @@ impl Router {
                 }
             }
         }
+        self.work += looked;
         let mut path = Vec::new();
         let mut c = found;
         while c != NONE {
@@ -2484,12 +2494,13 @@ impl Router {
         self.near_only = true;
         let mut idle = 0;
         let mut round = 0;
-        while round < rounds && idle < PUSH.len() {
+        let end = self.work.saturating_add(self.p.shake_work.saturating_mul(1_000_000));
+        while round < rounds && idle < PUSH.len() && self.work < end {
             let push = PUSH[round as usize % PUSH.len()];
             round += 1;
             let mut gained = false;
             for &n in order {
-                if !self.may_trim(n) || self.vias(n).is_empty() {
+                if !self.may_trim(n) || self.vias(n).is_empty() || self.work >= end {
                     continue;
                 }
                 tries += 1;
@@ -2513,6 +2524,9 @@ impl Router {
                     }
                 }
                 for s in seeds {
+                    if self.work >= end {
+                        break;
+                    }
                     tries += 1;
                     if self.shake_one(n, Some(s), push, max_victims) {
                         kept += 1;
@@ -2532,6 +2546,9 @@ impl Router {
         }
         if kept > 0 {
             report.push(format!("shook {} vias down to {}: kept {} of {} group moves in {} rounds", before, after, kept, tries, round));
+        }
+        if self.work >= end {
+            report.push(String::from("stopped shaking for lack of time; `--set shake_work=N` allows more (N million cells)"));
         }
         report
     }

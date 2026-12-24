@@ -59,7 +59,7 @@ For agents, on BOARD.wb and ROUTES.wr alone (docs/AGENTS.md):
   swiftroute edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]]
   swiftroute verify BOARD.wb ROUTES.wr
 
-Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost room_cost rip_rounds rip_victims incremental local_iters via_trim trim_hist trim_wrong shake shake_victims.
+Settings for --set: seed via_cost wrong_dir pres pres_growth hist_step iters stall noise_cost room_cost rip_rounds rip_victims incremental local_iters via_trim trim_hist trim_wrong shake shake_victims shake_work.
 ";
 
 const DONE: i32 = 0;
@@ -221,9 +221,9 @@ fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)
 }
 
 /// The keys `--set` takes, as `apply_sets` reads them.
-const SET_KEYS: [&str; 21] = [
+const SET_KEYS: [&str; 22] = [
     "seed", "via_cost", "wrong_dir", "pres", "pres_growth", "hist_step", "iters", "max_iters", "stall", "stall_limit", "noise_cost", "room_cost",
-    "rip_rounds", "rip_victims", "incremental", "local_iters", "via_trim", "trim_hist", "trim_wrong", "shake", "shake_victims",
+    "rip_rounds", "rip_victims", "incremental", "local_iters", "via_trim", "trim_hist", "trim_wrong", "shake", "shake_victims", "shake_work",
 ];
 
 fn check_sets(sets: &Vec<(String, u64)>) -> Result<(), String> {
@@ -282,6 +282,8 @@ fn apply_sets(p: &mut Params, sets: &Vec<(String, u64)>) {
             p.shake = v as u32;
         } else if text::same(k, "shake_victims") {
             p.shake_victims = v as u32;
+        } else if text::same(k, "shake_work") {
+            p.shake_work = v;
         }
     }
 }
@@ -312,7 +314,8 @@ fn lap(clock: &mut Instant, times: &mut Vec<(String, u64)>, name: &str) {
 
 /// Negotiates, legalises, has the checker judge the result, and tunes lengths. Returns early with
 /// PAUSED when negotiation stalls and an agent should look.
-fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String) -> Outcome {
+/// `early` gets the board once it is routed, before the passes that only make it better.
+fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String, early: &dyn Fn(&Router, &Vec<String>)) -> Outcome {
     let order = r.order();
     let budget = r.iter + r.p.max_iters;
     let mut report = Vec::new();
@@ -386,6 +389,7 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
     let mut trimmed = r.trim_vias(&order, r.p.via_trim, 3);
     report.append(&mut trimmed);
     lap(&mut clock, &mut times, "trim");
+    early(r, &report);
     let mut shaken = r.shake(&order, r.p.via_trim, r.p.shake, r.p.shake_victims as usize);
     report.append(&mut shaken);
     let mut pruned = r.prune(&order);
@@ -559,7 +563,7 @@ fn write_outputs(r: &Router, out: &Outcome, dir: &str, problems: &Vec<usize>, wh
 fn finish(r: &mut Router, o: &Options) -> Result<i32, String> {
     let mut problems = Vec::new();
     let mut why = String::new();
-    let out = run(r, o.pause, &mut problems, &mut why);
+    let out = run(r, o.pause, &mut problems, &mut why, &|_, _| {});
     conclude(r, out, &problems, &why, o)
 }
 
@@ -580,12 +584,26 @@ const NEAR: u64 = 3;
 /// the wrong grid: how tracks fit between fine pins depends on where it lies. Keeps the best run. A
 /// pause leaves the next step to the agent instead, and hints that name cells mean this grid's cells.
 fn route_again(o: &Options) -> Result<i32, String> {
+    // A run that is stopped from outside must not come to nothing: what is routed is on disk before the
+    // passes that polish it.
+    let save = |r: &Router, report: &Vec<String>| {
+        let verdict = r.verdict();
+        if verdict.clean {
+            let mut report = report.clone();
+            report.push(String::from("written before the last passes: this run was stopped, or is still going"));
+            let _ = write_outputs(r, &Outcome { code: PARTIAL, verdict, report }, &o.out, &Vec::new(), "");
+        }
+    };
     let attempt = |pitch: Option<u64>, more: u64| -> Result<(Router, Outcome, Vec<usize>, String), String> {
         let mut r = fresh(&o.words[1], &o.hints, &o.sets, pitch)?;
         r.p.seed += more;
         let mut problems = Vec::new();
         let mut why = String::new();
-        let out = run(&mut r, o.pause, &mut problems, &mut why);
+        let out = if pitch.is_none() {
+            run(&mut r, o.pause, &mut problems, &mut why, &save)
+        } else {
+            run(&mut r, o.pause, &mut problems, &mut why, &|_, _| {})
+        };
         Ok((r, out, problems, why))
     };
     let mut best = attempt(None, 0)?;
@@ -673,7 +691,7 @@ fn route_tries(o: &Options) -> Result<i32, String> {
             let mut r = fresh(&path, &hints, &sets, None)?;
             let mut problems = Vec::new();
             let mut why = String::new();
-            let out = run(&mut r, pause, &mut problems, &mut why);
+            let out = run(&mut r, pause, &mut problems, &mut why, &|_, _| {});
             Ok((r, out, problems, why))
         }));
         k += 1;
@@ -812,7 +830,7 @@ fn candidates(o: &Options) -> Result<i32, String> {
         r.p.dir_mode = dir;
         let mut problems = Vec::new();
         let mut why = String::new();
-        let out = run(&mut r, Pause::Never, &mut problems, &mut why);
+        let out = run(&mut r, Pause::Never, &mut problems, &mut why, &|_, _| {});
         let mut unrouted = 0;
         let mut n = 1;
         while n < r.nets.len() {

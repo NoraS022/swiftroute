@@ -88,6 +88,16 @@ def faults(pad, layer, rng):
     return bad
 
 
+def corner():
+    """Copper off the board's edge moves the file's corner, and nothing else."""
+    o = bridge.Out()
+    for line in ("origin 5000000 7000000", "area 300000 300000 9000000 9000000", "grid 350000 350000", "hole_clearance 250000", "item 0 1 -1500000 20 30 40 5 100000", "hole 60 70 80"):
+        o.add(*line.split())
+    moved = o.shift()
+    want = ["origin 3000000 7000000", "area 2300000 300000 11000000 9000000", "grid 2350000 350000", "hole_clearance 250000", "item 0 1 500000 20 30 40 5 100000", "hole 2000060 70 80"]
+    return moved == (2_000_000, 0) and o.lines == want
+
+
 def main():
     boards = [(f, pcbnew.LoadBoard(f)) for f in sys.argv[1:]] or [("awkward pads", awkward())]
     rng, wrong = random.Random(1), 0
@@ -105,6 +115,9 @@ def main():
                     if wrong <= 10:
                         print(f"  {name} {p.GetParentFootprint().GetReference()}.{p.GetNumber()} turned {p.GetOrientationDegrees():g}: {bad[0]} ({len(bad)} faults)")
         print(f"{name}: {pads} pad shapes, at most {most} pieces each")
+    if not corner():
+        wrong += 1
+        print("copper off the board's edge is moved wrongly")
     print("FAIL" if wrong else "ok")
     sys.stdout.flush()
     os._exit(1 if wrong else 0)
