@@ -34,8 +34,7 @@ pub fn status_name(s: u8) -> &'static str {
 /// A pad's way onto the grid: the cells inside it, or one nearby cell and a short stub to it.
 pub struct Access {
     pub cells: Vec<u32>,
-    /// (layer, cell) of a stub's grid end; the stub runs from the pad's centre.
-    pub stub: Option<(usize, u32)>,
+    pub stub: Option<crate::escape::Stub>,
 }
 
 pub struct NetRoute {
@@ -155,6 +154,8 @@ pub struct Router {
     epoch: u32,
     pub nets: Vec<NetRoute>,
     pub access: Vec<Access>,
+    /// How many pads the net being routed has tried to grow from.
+    roots_tried: usize,
     pub p: Params,
     pub hints: Hints,
     pub iter: u32,
@@ -391,6 +392,7 @@ impl Router {
             epoch: 0,
             nets,
             access: Vec::new(),
+            roots_tried: 0,
             p,
             hints,
             iter: 0,
@@ -431,6 +433,20 @@ impl Router {
             n += 1;
         }
         r
+    }
+
+    /// Lets go of the large maps once a board is routed. What was routed can still be judged and written.
+    pub fn shrink(&mut self) {
+        self.maps = Maps { allow: Vec::new(), step: Vec::new(), via_allow: Vec::new(), claim: Vec::new(), via_claim: Vec::new(), drill_claim: Vec::new() };
+        self.claims = Vec::new();
+        self.stamp = Vec::new();
+        self.nodes = Vec::new();
+        self.target = Vec::new();
+        self.local = Vec::new();
+        self.noise = Vec::new();
+        self.hush = Vec::new();
+        self.room = Vec::new();
+        self.extra = Vec::new();
     }
 
     /// Other nets' copper that a track of `net` centred at cell c would clash with (plus `net`'s own,
@@ -583,13 +599,12 @@ impl Router {
         }
     }
 
-    /// For each pad, the grid cells inside it that its net may use, or failing that the nearest
-    /// such cell and a stub to it.
+    /// For each pad, the grid cells inside it that its net may use, or failing that a stub to one
+    /// nearby (escape.rs).
     fn find_access(&mut self) {
         let mut t = 0;
         while t < self.b.terminals.len() {
             let net = self.b.terminals[t].net;
-            let pad = self.b.fixed[self.b.terminals[t].items[0]];
             let mut cells = Vec::new();
             // Cells whose centre is well inside the copper (by a quarter of its narrow half-side
             // in each direction), so a track's end is clearly on the pad; edge cells only if no
@@ -641,119 +656,10 @@ impl Router {
             if cells.is_empty() {
                 cells = edge;
             }
-            let mut stub = None;
-            if cells.is_empty() {
-                stub = self.find_stub(net, &pad);
-                if let Some((_, c)) = stub {
-                    cells.push(c);
-                }
-            }
-            self.access.push(Access { cells, stub });
+            self.access.push(Access { cells, stub: None });
             t += 1;
         }
-    }
-
-    /// The nearest usable cell, on one of the pad's layers, that a straight stub from the pad's
-    /// centre reaches without clashing with fixed copper of another net.
-    fn find_stub(&self, net: u32, pad: &Item) -> Option<(usize, u32)> {
-        let (ci, cj) = self.g.nearest(pad.x, pad.y);
-        let mut best: Option<(u64, usize, u32)> = None;
-        // Far enough to leave the pad's row: its long half-side, plus a track and its clearance.
-        let long = (if pad.hw > pad.hh { pad.hw } else { pad.hh }) + pad.r;
-        let c = self.b.class_of(net);
-        let radius = ((long + c.width[0] + c.clearance) / self.g.pitch + 2) as i64;
-        let mut l = 0;
-        while l < self.g.nl {
-            if pad.layers & (1 << l) != 0 {
-                let mut dj = -radius;
-                while dj <= radius {
-                    let mut di = -radius;
-                    while di <= radius {
-                        let i = ci as i64 + di;
-                        let j = cj as i64 + dj;
-                        if i >= 0 && j >= 0 && (i as usize) < self.g.nx && (j as usize) < self.g.ny {
-                            let at = self.g.at(i as usize, j as usize, l);
-                            if self.usable(net, at) {
-                                let (x, y) = self.g.center(i as usize, j as usize);
-                                let s = self.stub_item(net, l, pad, x, y);
-                                if self.stub_clear(&s) {
-                                    let d = absdiff(x as usize, pad.x as usize) + absdiff(y as usize, pad.y as usize);
-                                    let better = match best {
-                                        Some((bd, _, _)) => d < bd,
-                                        None => true,
-                                    };
-                                    if better {
-                                        best = Some((d, l, at as u32));
-                                    }
-                                }
-                            }
-                        }
-                        di += 1;
-                    }
-                    dj += 1;
-                }
-            }
-            l += 1;
-        }
-        match best {
-            Some((_, l, c)) => Some((l, c)),
-            None => None,
-        }
-    }
-
-    /// A straight piece of track from (x1, y1) to (x2, y2): exact if it runs along an axis, and
-    /// otherwise the box between its ends, which covers it.
-    /// The width of the stub into a pad: the net's track width, necked down to the pad's narrow
-    /// side when the pad is narrower (a fine-pitch pin on a wide power net), but no thinner than
-    /// the thinnest class on the board.
-    pub fn stub_width(&self, net: u32, layer: usize, pad: &Item) -> u64 {
-        let w = self.b.width(net, layer);
-        let narrow = 2 * ((if pad.hw < pad.hh { pad.hw } else { pad.hh }) + pad.r);
-        let mut least = w;
-        for c in &self.b.classes {
-            if c.width[layer] < least {
-                least = c.width[layer];
-            }
-        }
-        if narrow >= w {
-            w
-        } else if narrow > least {
-            narrow
-        } else {
-            least
-        }
-    }
-
-    pub fn stub_item(&self, net: u32, layer: usize, pad: &Item, x2: u64, y2: u64) -> Item {
-        let w = self.stub_width(net, layer, pad);
-        let x1 = pad.x;
-        let y1 = pad.y;
-        let lo_x = if x1 < x2 { x1 } else { x2 };
-        let lo_y = if y1 < y2 { y1 } else { y2 };
-        let hw = (if x1 < x2 { x2 - x1 } else { x1 - x2 }) / 2;
-        let hh = (if y1 < y2 { y2 - y1 } else { y1 - y2 }) / 2;
-        // Odd spans round the half-size up, so the box still covers both ends.
-        let ex = (if x1 < x2 { x2 - x1 } else { x1 - x2 }) % 2;
-        let ey = (if y1 < y2 { y2 - y1 } else { y1 - y2 }) % 2;
-        Item {
-            net,
-            layers: 1 << layer,
-            x: lo_x + hw,
-            y: lo_y + hh,
-            hw: hw + ex,
-            hh: hh + ey,
-            r: w / 2,
-            clr: self.b.class_of(net).clearance,
-        }
-    }
-
-    fn stub_clear(&self, s: &Item) -> bool {
-        for f in &self.b.fixed {
-            if f.layers & s.layers != 0 && f.net != s.net && !grid::apart(s, f) {
-                return false;
-            }
-        }
-        true
+        self.find_stubs();
     }
 
     // ---- Claims: the cells each routed net keeps other nets out of.
@@ -1571,6 +1477,7 @@ impl Router {
         for w in self.nets[net].locked.clone() {
             self.stamp_own_vias(net, &w);
         }
+        self.roots_tried = 0;
         let ok = self.route_net_inner(net);
         self.clear_own();
         ok
@@ -1677,7 +1584,11 @@ impl Router {
                 waypoints.push(c);
             }
         }
-        let mut wires = Vec::new();
+        let mut wires: Vec<Vec<u32>> = Vec::new();
+        // Pads that nothing leads to. The others are joined without them: a net with one lost pad is worth
+        // more than no net. Trials that ask for a better whole net get a plain no instead.
+        let whole = self.hard || self.near_only || self.budget != u64::MAX || !waypoints.is_empty();
+        let mut lost = 0;
         self.limit = self.budget;
         let near = self.window(net, 12);
         let full = (0, 0, self.g.nx - 1, self.g.ny - 1);
@@ -1706,11 +1617,17 @@ impl Router {
                             "the pad at {} has no usable grid cell (try a finer --pitch, or `lock` a wire to it)",
                             self.pad_where(&pad)
                         );
-                        return false;
+                        if whole || wires.is_empty() {
+                            return false;
+                        }
+                        lost += 1;
                     }
                     k += 1;
                 }
                 break;
+            }
+            if tree.is_empty() && !whole && self.next_root(net) {
+                return self.route_net_inner(net);
             }
             if tree.is_empty() {
                 self.nets[net].why = String::from("a pad has no usable grid cell");
@@ -1742,6 +1659,14 @@ impl Router {
             }
             let path = match path {
                 Some(p) => p,
+                None if !whole && wires.is_empty() && self.nets[net].locked.is_empty() && self.next_root(net) => {
+                    self.clear_own();
+                    return self.route_net_inner(net);
+                }
+                None if !whole && !wires.is_empty() => {
+                    lost = done.iter().filter(|d| !**d).count();
+                    break;
+                }
                 None => {
                     self.nets[net].why = if w < waypoints.len() {
                         format!("no path to waypoint {}", w + 1)
@@ -1762,6 +1687,21 @@ impl Router {
             w += 1;
         }
         self.nets[net].wires = wires;
+        if lost > 0 {
+            self.nets[net].why = format!("{} of {} pads joined; there is no way to the rest", terms.len() - lost, terms.len());
+        }
+        true
+    }
+
+    /// Makes the next pad the one that the net grows from, if the present one leads nowhere. False once
+    /// every pad has had its turn.
+    fn next_root(&mut self, net: usize) -> bool {
+        self.roots_tried += 1;
+        if self.roots_tried >= self.nets[net].terms.len().min(6) {
+            self.nets[net].terms.rotate_right(self.roots_tried - 1);
+            return false;
+        }
+        self.nets[net].terms.rotate_left(1);
         true
     }
 
@@ -1923,7 +1863,9 @@ impl Router {
         self.mark_couple(net, false);
         if ok {
             self.nets[net].status = ROUTED;
-            self.nets[net].why = String::new();
+            if self.joins_all(net) {
+                self.nets[net].why = String::new();
+            }
         } else {
             self.nets[net].wires = Vec::new();
             self.nets[net].status = FAILED;
@@ -2829,7 +2771,8 @@ impl Router {
                             clean = false;
                         }
                     }
-                    keep = clean && (after_whole > before_whole || (after_whole == before_whole && after_pads > before_pads));
+                    // Connections first: a small net finished isn't worth half of a supply net.
+                    keep = clean && (after_pads > before_pads || (after_pads == before_pads && after_whole > before_whole));
                     if keep {
                         gained = true;
                         let mut names = Vec::new();

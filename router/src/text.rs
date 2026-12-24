@@ -32,7 +32,9 @@ pub fn lines(bytes: &[u8]) -> Vec<Line> {
         if comment {
             continue;
         }
-        if b == b'#' {
+        // `#` starts a comment, but not inside a word (a net may be called BOOTSEL#), nor as `#12` after
+        // another word, which is a net by its number.
+        if b == b'#' && word.is_empty() && (words.is_empty() || !bytes.get(k).is_some_and(|c| c.is_ascii_digit())) {
             comment = true;
             continue;
         }
@@ -200,5 +202,17 @@ impl Rng {
 
     pub fn below(&mut self, n: u64) -> u64 {
         if n == 0 { 0 } else { self.next() % n }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hash_inside_a_name_is_no_comment() {
+        let all = lines(b"net 5 /BOOTSEL# Default # five\n# all of this\nskip #12\n#neck 9\n");
+        let words: Vec<Vec<String>> = all.iter().map(|l| l.words.iter().map(|w| string(w)).collect()).collect();
+        assert_eq!(words, [vec!["net", "5", "/BOOTSEL#", "Default"], vec!["skip", "#12"]]);
     }
 }

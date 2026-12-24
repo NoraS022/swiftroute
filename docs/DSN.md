@@ -54,6 +54,7 @@ For `import`, and for `route` when it is given a `.dsn`:
 | `--extra FILE` | what DSN can't say ([EXTRA.md](EXTRA.md)). The options here win over the file | none |
 | `--edge MM` | copper to the board's edge | 0.3, or the board's clearance if larger |
 | `--hole-clearance MM` | drill to drill | 0.25 |
+| `--copper-to-hole MM` | hole to the copper of other nets. It counts where a via's or a pad's ring is thinner than this less the clearance | not checked |
 | `--keep pours\|all\|none` | loose copper that stays: that of nets with a plane, all, or none. Locked copper always stays | `pours` |
 | `--route-planes` | let tracks run on inner layers that a plane covers | off |
 | `--plane-only LAYER` | with `--route-planes`: but not on this one. Repeatable | |
@@ -61,6 +62,7 @@ For `import`, and for `route` when it is given a `.dsn`:
 | `--guard-pours auto\|none` | keep tracks from cutting pours in two, except the largest (ground) | `auto` |
 | `--thermal pth\|none` | leave room for spokes around drilled pads in outer pours | `pth` |
 | `--pitch MM` | the router's grid | chosen from the pads |
+| `--neck MM` | the narrowest track that may lead into a fine pin. DSN has one width for each net and doesn't say how far it may go down. Give it if pins 0.4 mm apart or closer stay open | the narrowest class on the board |
 
 **Set the edge to your board's own rule**, here or in the extra file. DSN has no place for it.
 

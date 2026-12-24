@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""bridge_test.py [BOARD.kicad_pcb ...]   does the bridge put every pad's copper where it is?
+
+Compares the pieces that `kicad_bridge.py export` writes with KiCad's own polygon of each pad: the pieces
+must cover all of the copper, and every piece that a track may land on must lie on it. Without arguments it
+draws a board of awkward pads: off-centre, turned, notched, trapezoid, chamfered. Needs KiCad's Python module."""
+import gc, importlib.util, math, os, random, sys
+
+import pcbnew
+
+gc.disable()
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("kicad_bridge", os.path.join(HERE, "..", "bridge", "kicad_bridge.py"))
+bridge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bridge)
+MM = 1_000_000
+
+
+def awkward():
+    board = pcbnew.BOARD()
+    fp = pcbnew.FOOTPRINT(board)
+    fp.SetReference("T1")
+    board.Add(fp)
+    v = lambda x, y: pcbnew.VECTOR2I(int(x * MM), int(y * MM))
+    n = 0
+    for shape in ("circle", "oval", "rect", "roundrect", "trapezoid", "chamfered", "notched"):
+        for turn in (0, 30, 45, 90, 135, 180, 270):
+            for off in ((0, 0), (0.9, 0), (-0.3, 0.2)):
+                p = pcbnew.PAD(fp)
+                p.SetNumber(str(n + 1))
+                p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+                p.SetLayerSet(pcbnew.PAD.SMDMask())
+                p.SetSize(pcbnew.F_Cu, v(1.0, 1.0) if shape == "circle" else v(0.875, 0.2) if n % 2 else v(1.7, 1.1))
+                p.SetShape(pcbnew.F_Cu, dict(circle=pcbnew.PAD_SHAPE_CIRCLE, oval=pcbnew.PAD_SHAPE_OVAL, rect=pcbnew.PAD_SHAPE_RECTANGLE, roundrect=pcbnew.PAD_SHAPE_ROUNDRECT,
+                                             trapezoid=pcbnew.PAD_SHAPE_TRAPEZOID, chamfered=pcbnew.PAD_SHAPE_CHAMFERED_RECT, notched=pcbnew.PAD_SHAPE_CUSTOM)[shape])
+                if shape == "roundrect":
+                    p.SetRoundRectRadiusRatio(pcbnew.F_Cu, 0.25)
+                if shape == "trapezoid":
+                    p.SetDelta(pcbnew.F_Cu, v(0, 0.15))
+                if shape == "chamfered":
+                    p.SetChamferRectRatio(pcbnew.F_Cu, 0.2)
+                    p.SetChamferPositions(pcbnew.F_Cu, 1)
+                if shape == "notched":
+                    p.SetSize(pcbnew.F_Cu, v(0.3, 0.3))
+                    poly = pcbnew.VECTOR_VECTOR2I()
+                    for x, y in ((-0.65, -0.75), (0.5, -0.75), (0.5, 0.75), (-0.65, 0.75), (-0.15, 0)):
+                        poly.append(v(x, y))
+                    p.AddPrimitivePoly(pcbnew.F_Cu, poly, 0, True)
+                p.SetOffset(pcbnew.F_Cu, v(*off) if shape != "notched" else v(0, 0))
+                p.SetOrientationDegrees(turn)
+                p.SetPosition(v(10 + 4 * (n % 14), 10 + 4 * (n // 14)))
+                fp.Add(p)
+                n += 1
+    return board
+
+
+def faults(pad, layer, rng):
+    land, cover = bridge.pad_pieces(pad, layer)
+    cover = cover or land
+    poly = bridge.pad_polygon(pad, layer)
+    bb = poly.BBox()
+    inside = lambda i, x, y, more: math.hypot(max(0, abs(x - i[0]) - i[2]), max(0, abs(y - i[1]) - i[3])) <= i[4] + more
+    bad = []
+    for _ in range(400):
+        x, y = rng.randint(bb.GetLeft(), bb.GetRight()), rng.randint(bb.GetTop(), bb.GetBottom())
+        here = poly.Contains(pcbnew.VECTOR2I(x, y))
+        # The polygon of a round shape lies up to 2 um outside it.
+        if here and not any(inside(i, x, y, 2500) for i in cover):
+            bad.append(f"copper at ({x / MM:.4f}, {y / MM:.4f}) is not covered")
+    for i in land:
+        for _ in range(4):
+            a = rng.random() * 2 * math.pi
+            x, y = i[0] + rng.choice((-1, 1)) * i[2] + i[4] * math.cos(a), i[1] + rng.choice((-1, 1)) * i[3] + i[4] * math.sin(a)
+            x, y = i[0] + (x - i[0]) * 0.999, i[1] + (y - i[1]) * 0.999
+            if not poly.Contains(pcbnew.VECTOR2I(int(x), int(y)), -1, 3000):
+                bad.append(f"a track may land at ({x / MM:.4f}, {y / MM:.4f}), off the copper")
+    # One pad is one piece of copper.
+    seen, todo = {0}, [0]
+    while todo:
+        a = land[todo.pop()]
+        for k, b in enumerate(land):
+            if k not in seen and math.hypot(max(0, abs(a[0] - b[0]) - a[2] - b[2]), max(0, abs(a[1] - b[1]) - a[3] - b[3])) <= a[4] + b[4]:
+                seen.add(k)
+                todo.append(k)
+    if len(seen) != len(land):
+        bad.append(f"{len(land) - len(seen)} of {len(land)} pieces hang loose")
+    return bad
+
+
+def main():
+    boards = [(f, pcbnew.LoadBoard(f)) for f in sys.argv[1:]] or [("awkward pads", awkward())]
+    rng, wrong = random.Random(1), 0
+    for name, board in boards:
+        pads = most = 0
+        for p in board.GetPads():
+            for layer in p.GetLayerSet().CuStack():
+                if not board.IsLayerEnabled(layer) or not p.IsOnLayer(layer):
+                    continue
+                pads += 1
+                most = max(most, len(bridge.pad_pieces(p, layer)[0]))
+                bad = faults(p, layer, rng)
+                if bad:
+                    wrong += 1
+                    if wrong <= 10:
+                        print(f"  {name} {p.GetParentFootprint().GetReference()}.{p.GetNumber()} turned {p.GetOrientationDegrees():g}: {bad[0]} ({len(bad)} faults)")
+        print(f"{name}: {pads} pad shapes, at most {most} pieces each")
+    print("FAIL" if wrong else "ok")
+    sys.stdout.flush()
+    os._exit(1 if wrong else 0)
+
+
+main()

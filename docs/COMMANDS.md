@@ -17,7 +17,7 @@
 ## Routing
 
 ```
-swiftroute route BOARD.wb|BOARD.dsn [--out DIR] [--hints FILE] [--pause stuck|always|never] [--tries N] [--set KEY=N]...
+swiftroute route BOARD.wb|BOARD.dsn [--out DIR] [--hints FILE] [--pause stuck|always|never] [--tries N] [--again N] [--set KEY=N]...
 swiftroute resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
 swiftroute candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
 ```
@@ -27,6 +27,7 @@ swiftroute candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hi
 | `--out DIR` | where the results go | `out` |
 | `--pause` | when to stop and ask: `stuck`, `always` or `never` | `stuck` |
 | `--hints FILE` | hints for the router ([FORMATS.md](FORMATS.md#hints)) | none |
+| `--again N` | while nets are left open, up to N more runs one after another, each on another seed or grid; keeps the best. Not with `--tries`, a pause, or hints that name places | 3 for `route` |
 | `--tries N` | N seeds at once, one thread and one share of memory each; keeps the best | 1 for `route` |
 | `--keep K` | most candidates to keep | 3 |
 | `--set KEY=N` | a setting from the table below; repeatable | |
@@ -54,7 +55,7 @@ They are tuned together. Change one only against a measurement.
 ## Specctra DSN and SES
 
 ```
-swiftroute import BOARD.dsn [BOARD.wb] [--keep pours|all|none] [--edge MM] [--pitch MM] [--hole-clearance MM]
+swiftroute import BOARD.dsn [BOARD.wb] [--keep pours|all|none] [--edge MM] [--pitch MM] [--hole-clearance MM] [--copper-to-hole MM] [--neck MM]
             [--route-planes [--plane-only LAYER]...] [--trust-zones all|planes] [--thermal pth|none] [--guard-pours auto|none]
             [--extra FILE]
 swiftroute extra BOARD.dsn [OUT.json]
@@ -98,7 +99,9 @@ spice-eval CAND_DIR... --board BOARD.kicad_pcb --map OUT.wb.json [--top N]
 |---|---|---|
 | `--elec SPEC.json` | currents, switching and noise limits ([ELECTRICAL.md](ELECTRICAL.md)) | none |
 | `--keep pours\|all\|none` | which existing tracks stay | `pours`: only those of nets SwiftRoute won't route |
-| `--pitch MM` | grid pitch. Finer reaches tighter pads and costs time and memory | half of the smallest width + clearance |
+| `--pitch MM` | grid pitch. Rarely needed: fine pins get their own ways out, and `route` tries other pitches by itself | the one that puts the most pads on the grid |
+| `--neck MM` | the narrowest track, for the last bit into a fine pin | the project's minimum track width, or 0.127 |
+| `--mask auto\|none` | keep tracks out of openings in the solder mask | `auto`: unless the project ignores solder-mask bridges |
 | `--route-planes` | allow tracks on inner layers that are one single pour | off |
 | `--plane-only LAYER` | with `--route-planes`: keep this layer whole | |
 | `--trust-zones all\|planes` | with `planes`, a pad on an outer pour still gets its own via to an inner plane | `all` |
@@ -121,4 +124,5 @@ spice-eval CAND_DIR... --board BOARD.kicad_pcb --map OUT.wb.json [--top N]
 | `tools/elecbench.py` | routes and scores boards that have a spec | yes |
 | `tools/randboard.py KIND SEED DIR` | makes a random `motor`, `sensor` or `power` board with its spec | yes |
 | `tools/measure.py OUT.json -- CMD...` | time, cores and memory of any command | no |
+| `tools/bridge_test.py [BOARD.kicad_pcb ...]` | checks that every pad's copper is exported where KiCad has it | yes |
 | `tools/elec_test.py` | checks the electrical formulas against hand calculations | no |

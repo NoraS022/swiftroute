@@ -11,6 +11,7 @@ mod board;
 mod desk;
 mod dsn;
 mod elec;
+mod escape;
 mod export;
 mod extra;
 mod grid;
@@ -30,6 +31,8 @@ const HELP: &str = "SwiftRoute: a small PCB router for agents, with a separate c
 
   swiftroute route BOARD.wb [--out DIR] [--hints FILE] [--pause stuck|always|never] [--set KEY=N]...
                    [--tries N]     N seeds at once on N threads; keeps the best
+                   [--again N]     while nets are left open, up to N more runs, on another seed or grid
+                                   (default 3); not with --tries, a pause, or hints that name places
                    A Specctra BOARD.dsn works too, with import's options; DIR then also gets routes.ses
   swiftroute resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
   swiftroute candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
@@ -40,6 +43,7 @@ const HELP: &str = "SwiftRoute: a small PCB router for agents, with a separate c
 
 Any PCB program that writes Specctra DSN and reads SES (docs/DSN.md):
   swiftroute import BOARD.dsn [BOARD.wb] [--keep pours|all|none] [--edge MM] [--pitch MM] [--hole-clearance MM]
+              [--copper-to-hole MM] [--neck MM]
               [--route-planes [--plane-only LAYER]...] [--trust-zones all|planes] [--thermal pth|none]
               [--guard-pours auto|none] [--extra FILE]
   swiftroute extra BOARD.dsn [OUT.json]      a form for what DSN can't say: currents, noise, holes, layer
@@ -78,6 +82,10 @@ struct Options {
     pause: Pause,
     sets: Vec<(String, u64)>,
     tries: u32,
+    /// How many more runs to make while nets are left open.
+    again: usize,
+    /// The pitch was asked for: stay on it.
+    own_pitch: bool,
     keep: usize,
     layer: Option<String>,
     boxed: Option<(String, String)>,
@@ -92,6 +100,8 @@ fn options(args: &Vec<String>) -> Result<Options, String> {
         pause: Pause::Stuck,
         sets: Vec::new(),
         tries: 0,
+        again: 3,
+        own_pitch: false,
         keep: 3,
         layer: None,
         boxed: None,
@@ -135,6 +145,9 @@ fn options(args: &Vec<String>) -> Result<Options, String> {
         } else if text::is(a, "--tries") {
             o.tries = text::nat(next(k)?.as_bytes())? as u32;
             k += 2;
+        } else if text::is(a, "--again") {
+            o.again = text::nat(next(k)?.as_bytes())? as usize;
+            k += 2;
         } else if text::is(a, "--keep") {
             o.keep = text::nat(next(k)?.as_bytes())? as usize;
             k += 2;
@@ -175,8 +188,11 @@ fn make_dir(dir: &str) -> Result<(), String> {
 }
 
 /// A fresh router from a board, with hints from a file applied.
-fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)>) -> Result<Router, String> {
-    let b = board::load(board_path)?;
+fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)>, pitch: Option<u64>) -> Result<Router, String> {
+    let mut b = board::load(board_path)?;
+    if let Some(p) = pitch {
+        b.regrid(p);
+    }
     let g = grid::Grid::new(&b);
     let mut h = Hints::new();
     if let Some(hp) = hints_path {
@@ -547,8 +563,75 @@ fn finish(r: &mut Router, o: &Options) -> Result<i32, String> {
     conclude(r, out, &problems, &why, o)
 }
 
-/// How good a finished run is, smaller better: refused last, then nets left unrouted, pads left
-/// unreached, vias, length.
+/// Whether a file of hints may point at cells of the grid.
+fn names_cells(hints: &Option<String>) -> Result<bool, String> {
+    let free = ["prefer", "vias", "first", "skip", "set"];
+    match hints {
+        Some(h) => Ok(text::lines(&text::read(h)?).iter().any(|l| !free.iter().any(|w| text::is(&l.words[0], w)))),
+        None => Ok(false),
+    }
+}
+
+/// How many connections a run may lack for another seed to be the better bet than another grid.
+const NEAR: u64 = 3;
+
+/// Routes a board, and as long as nets are left open tries it again, `--again` times at most. A run that
+/// lacks a few connections was unlucky: another seed often finds the way. One that lacks more may be on
+/// the wrong grid: how tracks fit between fine pins depends on where it lies. Keeps the best run. A
+/// pause leaves the next step to the agent instead, and hints that name cells mean this grid's cells.
+fn route_again(o: &Options) -> Result<i32, String> {
+    let attempt = |pitch: Option<u64>, more: u64| -> Result<(Router, Outcome, Vec<usize>, String), String> {
+        let mut r = fresh(&o.words[1], &o.hints, &o.sets, pitch)?;
+        r.p.seed += more;
+        let mut problems = Vec::new();
+        let mut why = String::new();
+        let out = run(&mut r, o.pause, &mut problems, &mut why);
+        Ok((r, out, problems, why))
+    };
+    let mut best = attempt(None, 0)?;
+    if best.1.code == PARTIAL && o.again > 0 && !names_cells(&o.hints)? {
+        let line = |x: &(Router, Outcome, Vec<usize>, String)| {
+            let s = score(&x.0, &x.1);
+            format!("grid {} mm, seed {}: {} connections open, in {} nets, {} vias{}", text::mm(x.0.b.pitch as i64), x.0.p.seed, s.1, s.2, s.3, if s.0 != 0 { ", refused by the checker" } else { "" })
+        };
+        let mut lines = vec![line(&best)];
+        let mut grids = if o.own_pitch { Vec::new() } else { best.0.b.other_pitches() };
+        // A seed that was asked for stays.
+        let mut seeds = if o.sets.iter().any(|s| text::same(&s.0, "seed")) { 0 } else { o.again as u64 };
+        let mut more = 0;
+        for _ in 0..o.again {
+            let near = score(&best.0, &best.1).1 <= NEAR;
+            let (pitch, seed) = if seeds > 0 && (near || grids.is_empty()) {
+                seeds -= 1;
+                more += 1;
+                (best.0.b.pitch, more)
+            } else if !grids.is_empty() {
+                (grids.remove(0), 0)
+            } else {
+                break;
+            };
+            // On disk first: a run that is stopped must not cost the result there is.
+            write_outputs(&best.0, &best.1, &o.out, &best.2, &best.3)?;
+            best.0.shrink();
+            let next = attempt(Some(pitch), seed)?;
+            lines.push(line(&next));
+            if score(&next.0, &next.1) < score(&best.0, &best.1) {
+                best = next;
+            }
+            if best.1.code == DONE {
+                break;
+            }
+        }
+        lines.iter().for_each(|l| println!("{}", l));
+        lines.append(&mut best.1.report);
+        best.1.report = lines;
+    }
+    let (mut r, out, problems, why) = best;
+    conclude(&mut r, out, &problems, &why, o)
+}
+
+/// How good a finished run is, smaller better: refused last, then connections still to make, nets with
+/// any, vias, length.
 fn score(r: &Router, out: &Outcome) -> (u64, u64, u64, u64, u64) {
     let mut unrouted = 0;
     let mut pads = 0;
@@ -559,14 +642,15 @@ fn score(r: &Router, out: &Outcome) -> (u64, u64, u64, u64, u64) {
         let s = r.nets[n].status;
         if s != route::SINGLE && s != route::SKIPPED && (s != route::ROUTED || !out.verdict.connected[n]) {
             unrouted += 1;
-            pads += if s == route::ROUTED { r.unreached(n).len() as u64 } else { r.nets[n].terms.len() as u64 };
+            let all = r.nets[n].terms.len() as u64;
+            pads += if s == route::ROUTED { r.missing(n).max(1) } else { all.saturating_sub(1) };
         }
         let len = r.length(n);
         length += len.total;
         vias += len.vias as u64;
         n += 1;
     }
-    (if out.verdict.clean { 0 } else { 1 }, unrouted, pads, vias, length)
+    (if out.verdict.clean { 0 } else { 1 }, pads, unrouted, vias, length)
 }
 
 /// `route --tries N`: routes with N seeds on N threads, one router each, and keeps the best.
@@ -586,7 +670,7 @@ fn route_tries(o: &Options) -> Result<i32, String> {
         sets.push((String::from("seed"), base + k as u64));
         let pause = o.pause;
         handles.push(std::thread::spawn(move || -> Result<(Router, Outcome, Vec<usize>, String), String> {
-            let mut r = fresh(&path, &hints, &sets)?;
+            let mut r = fresh(&path, &hints, &sets, None)?;
             let mut problems = Vec::new();
             let mut why = String::new();
             let out = run(&mut r, pause, &mut problems, &mut why);
@@ -605,7 +689,7 @@ fn route_tries(o: &Options) -> Result<i32, String> {
         };
         let sc = score(&got.0, &got.1);
         lines.push(format!(
-            "try {} seed {}: {} nets unrouted, {} pads unreached, {} vias{}",
+            "try {} seed {}: {} connections open, in {} nets, {} vias{}",
             k + 1,
             base + k as u64,
             sc.1,
@@ -723,7 +807,7 @@ fn candidates(o: &Options) -> Result<i32, String> {
             r.iter = 0;
             r
         } else {
-            fresh(&src, &o.hints, &sets)?
+            fresh(&src, &o.hints, &sets, None)?
         };
         r.p.dir_mode = dir;
         let mut problems = Vec::new();
@@ -953,12 +1037,12 @@ fn main_inner(args: Vec<String>) -> Result<i32, String> {
             let to = path(&o.out, "board.wb");
             print!("{}", dsn::import(&o.words[1], &to, &from)?);
             o.words[1] = to;
+            o.own_pitch = from.pitch.is_some();
         }
         if o.tries > 1 {
             return route_tries(&o);
         }
-        let mut r = fresh(&o.words[1], &o.hints, &o.sets)?;
-        finish(&mut r, &o)
+        route_again(&o)
     } else if text::same(&cmd, "resume") {
         let mut r = load(&o)?;
         finish(&mut r, &o)

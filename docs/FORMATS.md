@@ -28,6 +28,9 @@ area X0 Y0 X1 Y1              where copper may go: the board shrunk by the edge 
 pitch P                       grid pitch (even)
 grid X Y                      centre of cell (0, 0); the bridge sets it so most pads sit on cells
 hole_clearance C              drill to drill
+#copper_to_hole C             hole to other copper: a via with a thin ring keeps more than its clearance
+#neck W                       the narrowest track that may lead into a fine pin. Both are written as
+                              comments, so that versions from before they were added still read the file
 layer NAME h|v|any [plane]    copper layers, top to bottom; preferred direction; a plane takes vias only
 class NAME width W clearance C via D DRILL [gap G] [priority P] [max_vias N]
       [noisy] [quiet] [pour] [layer_width LAYER W] [layer_cost LAYER PERCENT]
@@ -62,7 +65,9 @@ keepout LAYERS X Y HW HH [novia]
 
 Every piece of copper is a **rounded rectangle**: the box `[X−HW, X+HW] × [Y−HH, Y+HH]` grown by `R`. A circle has `HW = HH = 0`. `LAYERS` is a bit mask where bit k is layer k. Bit 29 marks a drill and bit 30 marks a via barrel. `CLR` is the clearance that piece wants. Between two pieces the larger clearance applies.
 
-Pads that share an `ISLAND` number are one terminal: they are already joined by kept copper.
+Pads that share an `ISLAND` number are one terminal: they are already joined by kept copper, or they are the pieces of one pad. A pad that is not a rounded rectangle along the axes (turned, notched, a trapezoid) is written as rows: `pad` lines that lie on its copper, where tracks may end, and `item` lines of its net that cover all of it, which other nets keep clear of.
+
+An opening in the solder mask is written as an `item` too: of the net whose pads it lays bare, or of net 0.
 
 `BOARD.wb.json` holds what the bridge needs to go back to KiCad: the origin, layer names, net id to KiCad net name, the pour nets and the `--keep` policy.
 
@@ -71,6 +76,7 @@ Pads that share an `ISLAND` number are one terminal: they are already joined by 
 ```
 wend-state 1
 board PATH                    the .wb it routes
+grid P X Y                    pitch and centre of cell (0, 0), if the run settled on another grid
 iter N                        negotiation iterations so far
 best N                        fewest clashing nets seen
 since N                       iterations since `best` improved

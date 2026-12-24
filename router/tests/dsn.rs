@@ -135,3 +135,48 @@ fn broken_files_get_an_answer_not_a_crash() {
         assert!(matches!(o.status.code(), Some(0 | 1)), "without `{}`: {}", &whole[w[0]..w[1]], text(&o));
     }
 }
+
+/// A chip with a row of pins 0.4 mm apart, turned by `turn` degrees, each pin wired to a pad of its own.
+/// `back` is the type of the back layer. Tracks fit between the pins with 0.035 mm to spare.
+fn fine_chip(turn: f64, back: &str) -> String {
+    let n = 8;
+    let pins: String = (0..n).map(|k| format!("(pin PIN {} {} 0)", k + 1, k * 400 - 1400)).collect();
+    let far: String = (0..n).map(|k| format!("(pin FAR {} {} 0)", k + 1, k * 1500 - 5250)).collect();
+    // The far row runs the other way, so tracks must cross and need the back layer.
+    let nets: String = (0..n).map(|k| format!("(net N{} (pins U1-{} J1-{}))", k + 1, k + 1, n - k)).collect();
+    format!(
+        "(PCB fine (parser (string_quote \")) (resolution um 10) (unit um)
+  (structure (layer Top (type signal)) (layer Back (type {back})) (boundary (rect pcb 0 0 20000 20000)) (via VIA)
+    (rule (width 180) (clearance 175)))
+  (placement (component CHIP (place U1 10037 12013 front {turn})) (component ROW (place J1 10000 3000 front 0)))
+  (library (image CHIP {pins}) (image ROW {far})
+    (padstack PIN (shape (rect Top -100 -437.5 100 437.5)))
+    (padstack FAR (shape (circle Top 900)) (shape (circle Back 900)))
+    (padstack VIA (shape (circle Top 508)) (shape (circle Back 508)) (hole 254)))
+  (network {nets} (class all {names} (circuit (use_via VIA)) (rule (width 180) (clearance 175)))))
+",
+        names = (0..n).map(|k| format!("N{} ", k + 1)).collect::<String>()
+    )
+}
+
+#[test]
+fn every_pin_of_a_fine_chip_has_a_way_out() {
+    for turn in [0.0, 45.0, 90.0, 30.0] {
+        let dir = folder(&format!("fine{turn}"), &fine_chip(turn, "signal"));
+        let o = swiftroute(&dir, &["route", "b.dsn", "--out", "r", "--pause", "never"]);
+        assert_eq!(o.status.code(), Some(0), "turned {turn}: {}", text(&o));
+        // The desk reads the routes back from the file, stubs and all, and judges them by itself.
+        let o = swiftroute(&dir, &["verify", "r/board.wb", "r/routes.wr"]);
+        assert_eq!(o.status.code(), Some(0), "turned {turn}: {}", text(&o));
+        let o = swiftroute(&dir, &["check", "r/state.ws"]);
+        assert_eq!(o.status.code(), Some(0), "turned {turn}: {}", text(&o));
+    }
+}
+
+#[test]
+fn a_power_layer_without_a_plane_takes_tracks() {
+    let dir = folder("bare", &fine_chip(0.0, "power"));
+    let o = swiftroute(&dir, &["route", "b.dsn", "--out", "r", "--pause", "never"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("Back is marked as a power layer but has no plane"), "{}", text(&o));
+}

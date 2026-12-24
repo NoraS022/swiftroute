@@ -370,7 +370,8 @@ fn piece(b: &Block, out: bool, net: u32, layers: u32, clr: u64) -> Option<Item> 
     let (lo, hi) = if out { (f64::floor as fn(f64) -> f64, f64::ceil as fn(f64) -> f64) } else { (f64::ceil as fn(f64) -> f64, f64::floor as fn(f64) -> f64) };
     // Round off what is only the noise of f64 first.
     let n = |v: f64| (v * 64.0).round() / 64.0;
-    let (x0, y0, x1, y1) = (lo(n(b.x0)).max(0.0) as i64, lo(n(b.y0)).max(0.0) as i64, hi(n(b.x1)) as i64, hi(n(b.y1)) as i64);
+    // The rows of one pad must touch, so along y even an inner box is rounded outwards, by 1 nm at most.
+    let (x0, y0, x1, y1) = (lo(n(b.x0)).max(0.0) as i64, n(b.y0).floor().max(0.0) as i64, hi(n(b.x1)) as i64, n(b.y1).ceil() as i64);
     if x1 < x0 || y1 < y0 {
         return None;
     }
@@ -381,7 +382,7 @@ fn piece(b: &Block, out: bool, net: u32, layers: u32, clr: u64) -> Option<Item> 
         x: ((x0 + x1) / 2) as u64,
         y: ((y0 + y1) / 2) as u64,
         hw: ((x1 - x0 + extra) / 2) as u64,
-        hh: ((y1 - y0 + extra) / 2) as u64,
+        hh: ((y1 - y0 + 1) / 2) as u64,
         r: if out { hi(n(b.r)) } else { lo(n(b.r)).min(n(b.r)) }.max(0.0) as u64,
         clr,
     })
@@ -563,6 +564,9 @@ pub struct Options {
     pub pitch: Option<u64>,
     pub edge: Option<u64>,
     pub hole_clearance: Option<u64>,
+    pub copper_to_hole: Option<u64>,
+    /// The narrowest track that may lead into a fine pin.
+    pub neck: Option<u64>,
     /// The file with what DSN can't say (extra.rs).
     pub extra: Option<String>,
     /// Write the empty form for that file here, and no board.
@@ -581,6 +585,8 @@ impl Options {
             pitch: None,
             edge: None,
             hole_clearance: None,
+            copper_to_hole: None,
+            neck: None,
             extra: None,
             form: None,
             route_planes: false,
@@ -604,6 +610,8 @@ impl Options {
             "--pitch" => self.pitch = Some(length()?),
             "--edge" => self.edge = Some(length()?),
             "--hole-clearance" => self.hole_clearance = Some(length()?),
+            "--copper-to-hole" => self.copper_to_hole = Some(length()?),
+            "--neck" => self.neck = Some(length()?),
             "--extra" => self.extra = Some(value()?),
             "--plane-only" => self.plane_only.push(value()?),
             "--trust-zones" => self.trust_planes = one_of(&["all", "planes"])? == "planes",
@@ -1160,6 +1168,15 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
         let (x0, y0, x1, y1) = Shape::Area(p.outlines.clone(), 0.0).bounds();
         (x1 - x0) * (y1 - y0) >= 0.6 * wide * high
     };
+    // A layer marked `power` is left to a plane. But an outer one that no plane is on, for no net that the
+    // file names, has nothing to give way to, and a two-layer board can't be routed without it.
+    power.retain(|(k, nets)| {
+        let bare = (*k == 0 || k + 1 == nl) && !nets.iter().any(|n| net_ids.contains_key(n)) && !planes.iter().any(|p| p.layer == *k && covers(p));
+        if bare {
+            notes.push(format!("{} is marked as a power layer but has no plane, so tracks may use it", names[*k]));
+        }
+        !bare
+    });
     let mut plane_layers: Vec<usize> = power.iter().map(|p| p.0).collect();
     plane_layers.extend(planes.iter().filter(|p| p.layer > 0 && p.layer + 1 < nl && covers(p)).map(|p| p.layer));
     let inner = plane_layers.clone();
@@ -1269,13 +1286,14 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
     }
 
     // ---- What is joined already: pads and kept copper that touch, or lie in one partial plane.
-    let fine = 50_000.0;
     let mut land: Vec<Vec<Item>> = Vec::new(); // the pieces of each pin that a track may land on
     let mut cover: Vec<Vec<Item>> = Vec::new(); // boxes around those that the landing pieces miss
     for p in &pins {
         let (mut a, mut b) = (Vec::new(), Vec::new());
         for (layers, s) in &p.shapes {
-            let (out, inn) = blocks(s, fine);
+            // Fine rows on a fine pin, where every bit of room counts, and no more than about 80 of them.
+            let (_, y0, _, y1) = s.bounds();
+            let (out, inn) = blocks(s, (p.across / 16.0).clamp(10_000.0, 50_000.0).max((y1 - y0) / 80.0));
             let clr = clr_of(p.net);
             if out == inn || p.net == 0 {
                 a.extend(out.iter().filter_map(|x| piece(x, true, p.net as u32, *layers, clr)));
@@ -1429,6 +1447,12 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
     let _ = writeln!(s, "origin {} {}", ox as i64, oy as i64);
     let _ = writeln!(s, "area {} {} {} {}", edge, edge, wide as i64 - edge, high as i64 - edge);
     let _ = writeln!(s, "pitch {}\ngrid {} {}\nhole_clearance {}", pitch, gx, gy, hole_clearance);
+    if let Some(c) = o.copper_to_hole {
+        let _ = writeln!(s, "#copper_to_hole {}", c);
+    }
+    if let Some(w) = o.neck {
+        let _ = writeln!(s, "#neck {}", w);
+    }
     let layer_names: Vec<String> = names.iter().map(|n| safe(n)).collect();
     for k in 0..nl {
         let _ = writeln!(s, "layer {} {}{}", layer_names[k], dirs[k], if plane_layers.contains(&k) { " plane" } else { "" });

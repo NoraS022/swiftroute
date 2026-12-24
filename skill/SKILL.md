@@ -32,7 +32,7 @@ python3 $B export work/board.kicad_pcb work/board.wb
 
 It prints the net count, the pour nets (not routed), the plane layers (vias only) and the grid. Options worth knowing:
 - `--keep all`: keep existing tracks and route only what is missing. The default `pours` strips the tracks of nets SwiftRoute will route.
-- `--pitch MM`: the default puts most pads on the grid. A finer pitch is slower but reaches tight pads.
+- `--pitch MM`: leave it. Fine pins get their own ways out, and `route` tries other pitches itself while nets are open.
 - `--current NET=AMPS`: widens a net's tracks by IPC-2221.
 - `--pair P,N`: diff pairs named `X_P/X_N` or `X+/X-` are found by themselves.
 - `--match NAME=NET,NET:TOL_MM`: length matching.

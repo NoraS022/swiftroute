@@ -48,7 +48,7 @@ impl Router {
                 let (x, y) = self.g.center(i, j);
                 if l != l2 {
                     out.push(Piece {
-                        item: Item { net: n, layers: all | VIA, x, y, hw: 0, hh: 0, r: class.via_d / 2, clr: class.clearance },
+                        item: Item { net: n, layers: all | VIA, x, y, hw: 0, hh: 0, r: class.via_d / 2, clr: self.b.via_clearance(class.clearance, class.via_d, class.via_drill) },
                         net: n,
                     });
                     out.push(Piece {
@@ -115,18 +115,9 @@ impl Router {
         // Stubs to pads that the wires reach.
         let cells = self.touched(net);
         for &t in &self.nets[net].terms {
-            if let Some((l, c)) = self.access[t].stub {
-                let mut used = false;
-                for &d in &cells {
-                    if d == c {
-                        used = true;
-                    }
-                }
-                if used {
-                    let pad = self.b.fixed[self.b.terminals[t].items[0]];
-                    let (i, j, _) = self.g.ijl(c as usize);
-                    let (x, y) = self.g.center(i, j);
-                    out.push(Piece { item: self.stub_item(n, l, &pad, x, y), net: n });
+            if let Some(stub) = &self.access[t].stub {
+                if cells.contains(&stub.cell) {
+                    out.extend(stub.items(n, self.b.class_of(n).clearance).into_iter().map(|item| Piece { item, net: n }));
                 }
             }
         }
@@ -287,6 +278,13 @@ impl Router {
             }
         }
         false
+    }
+
+    /// How many pads of a net the checked chains don't reach.
+    pub fn missing(&self, net: usize) -> u64 {
+        let lost = self.unreached(net);
+        let at = |i: &Item| (i.x as i64 + self.b.origin.0, i.y as i64 + self.b.origin.1, i.layers);
+        self.nets[net].terms.iter().filter(|t| self.b.terminals[**t].items.iter().any(|i| lost.contains(&at(&self.b.fixed[*i])))).count() as u64
     }
 
     /// The pads of a net that the checked chains don't reach, in KiCad mm, with their layer bits.

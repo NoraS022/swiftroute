@@ -30,6 +30,7 @@ pub fn save(r: &Router, path: &str, verdict_line: &str) -> Result<(), String> {
     let mut s = String::new();
     s.push_str("wend-state 1\n");
     s.push_str(&format!("board {}\n", r.b.path));
+    s.push_str(&format!("grid {} {} {}\n", r.b.pitch, r.b.grid0.0, r.b.grid0.1));
     s.push_str(&format!("iter {}\nbest {}\nsince {}\n", r.iter, if r.best == usize::MAX { 0 } else { r.best }, r.since_best));
     let p = &r.p;
     s.push_str(&format!("param seed {}\nparam via_cost {}\nparam wrong_dir {}\nparam pres {}\n", p.seed, p.via_cost, p.wrong_dir, p.pres));
@@ -152,10 +153,13 @@ pub fn load(path: &str, extra: Option<&Vec<u8>>, overrides: &Vec<(String, u64)>)
     let mut board_path = String::new();
     let mut p = Params::default();
     let mut kept = String::new();
+    let mut grid = None;
     for line in &all {
         let w = &line.words;
         if is(&w[0], "board") && w.len() > 1 {
             board_path = string(&w[1]);
+        } else if is(&w[0], "grid") && w.len() > 3 {
+            grid = Some((nat(&w[1])?, nat(&w[2])?, nat(&w[3])?));
         } else if is(&w[0], "param") && w.len() > 2 {
             set_param(&mut p, &w[1], nat(&w[2])?);
         } else if is(&w[0], "hint") {
@@ -168,7 +172,14 @@ pub fn load(path: &str, extra: Option<&Vec<u8>>, overrides: &Vec<(String, u64)>)
             kept.push_str("\n");
         }
     }
-    let b = board::load(&board_path)?;
+    let mut b = board::load(&board_path)?;
+    // The run may have settled on another grid than the board file's.
+    if let Some((pitch, x, y)) = grid {
+        if pitch < 2 || pitch % 2 != 0 {
+            return Err(format!("`{}`: a grid needs an even pitch", path));
+        }
+        (b.pitch, b.grid0) = (pitch, (x, y));
+    }
     let g = Grid::new(&b);
     let mut h = Hints::new();
     hints::add(&mut h, &b, &g, kept.as_bytes(), true);

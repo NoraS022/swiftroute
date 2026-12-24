@@ -66,21 +66,14 @@ impl Router {
             }
             let cells = self.touched(n);
             for &t in &self.nets[n].terms {
-                if let Some((l, c)) = self.access[t].stub {
-                    let mut used = false;
-                    for &d in &cells {
-                        if d == c {
-                            used = true;
+                if let Some(stub) = &self.access[t].stub {
+                    if cells.contains(&stub.cell) {
+                        for w in stub.path.windows(2) {
+                            s.push_str(&format!(
+                                "seg {} {} {} {} {} {} {}\n",
+                                n, self.b.layers[stub.layer].name, self.kx(w[0].0), self.ky(w[0].1), self.kx(w[1].0), self.ky(w[1].1), stub.width
+                            ));
                         }
-                    }
-                    if used {
-                        let pad = self.b.fixed[self.b.terminals[t].items[0]];
-                        let (i, j, _) = self.g.ijl(c as usize);
-                        let (x, y) = self.g.center(i, j);
-                        s.push_str(&format!(
-                            "seg {} {} {} {} {} {} {}\n",
-                            n, self.b.layers[l].name, self.kx(pad.x), self.ky(pad.y), self.kx(x), self.ky(y), self.stub_width(n as u32, l, &pad)
-                        ));
                     }
                 }
             }

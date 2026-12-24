@@ -5,7 +5,7 @@
 | What you see | Why, and what to do |
 |---|---|
 | `No module named 'pcbnew'` | This Python isn't KiCad's. On most Linux distributions the system `python3` has the module once KiCad is installed. With Flatpak or AppImage, use the Python inside it. |
-| Every net gets 0.2 mm tracks, or the wrong rules | The `.kicad_pro` wasn't beside the `.kicad_pcb`. Net classes are in it. Copy both, with the same name. |
+| Every net gets 0.2 mm tracks, or the wrong rules | The `.kicad_pro` wasn't beside the `.kicad_pcb`. Net classes are in it. Copy both, with the same name. The same goes for writing a DSN file from KiCad. |
 
 ## Routing
 
@@ -13,6 +13,7 @@
 |---|---|
 | Exit status 3 and an `ask.md` | Not an error: it is stuck and asks. Answer with hints, or run with `--pause never`. |
 | Exit status 4, a few nets left | Normal on a dense board. Close them with `swiftroute edit` ([AGENTS.md](AGENTS.md)), not with a new run. |
+| Pins of a fine chip stay open | From DSN, give `--neck 0.127` or what your board house allows, so that a track may be narrower on its last bit. From KiCad the project's minimum track width is used; if that is as wide as the tracks, lower it or give `--neck`. |
 | The same nets fail with every seed | Usually placement. Look at them with `swiftroute look --net`, then move a part or swap two pins. |
 | Many nets fail on a 4-layer board with two planes | There may be too few layers for signals. See the table of planes in [GUIDE.md](GUIDE.md#1-tell-it-what-the-board-needs). |
 | It takes minutes | Expected above about 100 nets. For a quick, weaker look: `--set iters=40 --set pres_growth=150 --set stall=8`. |
@@ -36,7 +37,8 @@
 |---|---|
 | `starved_thermal` | A poured pad has fewer spokes than the rule asks for. Export with `--thermal roomy`, or accept fewer spokes for pads that have their own via to a plane. |
 | Unconnected items on ground | Tracks cut the pour into islands. Add outer pours *before* the export and use `--trust-zones planes`, or keep a plane whole with `--plane-only`. |
-| Clearance or hole errors | SwiftRoute's checker and KiCad disagree, which is a bug in the bridge. Report it. |
+| Clearance, short or hole errors, from KiCad | SwiftRoute's checker and KiCad disagree, which is a bug in the bridge. Report it. `tools/bridge_test.py BOARD.kicad_pcb` tells whether a pad is the cause. |
+| Shorts or solder-mask bridges, from DSN | KiCad leaves copper text, copper drawings and mask openings out of DSN files, so no router can see them. Use the bridge, or draw a keepout over them first. |
 | Library or silkscreen warnings | They come from the board, not from the routing. |
 
 ## The electrical score

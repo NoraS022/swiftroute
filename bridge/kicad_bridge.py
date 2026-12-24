@@ -211,10 +211,10 @@ def write_needs(o, needs, board, pads, ids, layers, pours, lx, ly, step):
         e = needs["elec"].get(p.GetNetname())
         if e and (e[1] or e[2]):
             bits = layer_bits(board, layers, p.IsOnLayer)
-            hw, hh, r = pad_shape(p, p.GetPrincipalLayer()); pos = p.GetPosition()
+            x, y, hw, hh, r = pad_box(p, p.GetPrincipalLayer())
             for level, kind in ((e[1], "loud"), (e[2], "soft")):
                 if level and bits:
-                    o.add("hum", bits, lx(pos.x), ly(pos.y), hw + r, hh + r, kind, level)
+                    o.add("hum", bits, lx(x), ly(y), hw + r, hh + r, kind, level)
     noisy = [n for n in pours if needs["elec"].get(n, (0, 0, 0, 0))[1]]
     if noisy:
         pcbnew.ZONE_FILLER(board).Fill(board.Zones())
@@ -249,6 +249,53 @@ class Out:
 # ---------------------------------------------------------------- export
 
 
+def write_mask(o, board, layers, pads, ids, clr, lx, ly, step):
+    """Openings in the solder mask lay copper bare, and solder joins bare copper of two nets. So an
+    opening over the pads of one net is closed to the tracks of the others, and one over no pad to
+    every track. Returns how many openings were written."""
+    count = 0
+    # Tracks keep `clr` from these items anyway, and need only stay off the opening.
+    less = max(0, clr - 1000)
+
+    def write(net, k, boxes):
+        for x0, y0, x1, y1 in boxes:
+            o.add("item", ids.get(net, 0), 1 << k, lx((x0 + x1) // 2), ly((y0 + y1) // 2),
+                  max(0, (x1 - x0 + 1) // 2 - less), max(0, (y1 - y0 + 1) // 2 - less), 0, 0)
+
+    shapes = [g for fp in board.GetFootprints() for g in fp.GraphicalItems()] + list(board.GetDrawings())
+    for mask, copper in ((pcbnew.F_Mask, pcbnew.F_Cu), (pcbnew.B_Mask, pcbnew.B_Cu)):
+        if copper not in layers:
+            continue
+        k = layers.index(copper)
+        here = [p for p in pads if p.IsOnLayer(copper)]
+        for g in shapes:
+            if not g.IsOnLayer(mask) or not hasattr(g, "TransformShapeToPolygon"):
+                continue
+            poly = pcbnew.SHAPE_POLY_SET()
+            g.TransformShapeToPolygon(poly, mask, 0, 5000, pcbnew.ERROR_OUTSIDE)
+            poly.Simplify()
+            if poly.OutlineCount() == 0:
+                continue
+            nets = set()
+            for p in here:
+                if p.GetBoundingBox().Intersects(poly.BBox()):
+                    both = pad_polygon(p, copper)
+                    both.BooleanIntersection(poly)
+                    if both.Area() > 0:
+                        nets.add(p.GetNetname())
+            if len(nets) > 1:
+                continue  # a jumper, say: its pads' clearances already keep others out
+            write(nets.pop() if nets else "", k, rows(outlines_of(poly), max(step, poly.BBox().GetHeight() // 200))[0])
+            count += 1
+        for p in here:
+            grow = p.GetSolderMaskExpansion(copper) if p.IsOnLayer(mask) else 0
+            if grow > clr:
+                x, y, hw, hh, r = pad_box(p, copper)
+                o.add("item", ids.get(p.GetNetname(), 0), 1 << k, lx(x), ly(y), hw, hh, r + grow - less, 0)
+                count += 1
+    return count
+
+
 def seg_items(x1, y1, x2, y2, r, step):
     """Items covering a straight track: one exact item along an axis, else small boxes."""
     if x1 == x2 or y1 == y2:
@@ -264,29 +311,105 @@ def seg_items(x1, y1, x2, y2, r, step):
     return out
 
 
-def pad_shape(pad, layer):
-    """(hw, hh, r) of a pad on a layer, as a rounded rectangle that contains it."""
+def pad_simple(pad, layer):
+    """(x, y, hw, hh, r) of a pad whose copper is exactly one rounded rectangle along the axes, or None.
+    The copper need not be centred on the pad's position, which is where its hole is."""
     shape = pad.GetShape(layer)
+    c = pad.ShapePos(layer)
     sx, sy = pad.GetSize(layer).x, pad.GetSize(layer).y
+    if shape == pcbnew.PAD_SHAPE_CIRCLE:
+        return c.x, c.y, 0, 0, (sx + 1) // 2
     deg = pad.GetOrientation().AsDegrees() % 180
     if abs(deg - 90) < 0.01:
         sx, sy = sy, sx
     elif abs(deg) > 0.01 and abs(deg - 180) > 0.01:
-        bb = pad.GetBoundingBox()
-        return (bb.GetWidth() + 1) // 2, (bb.GetHeight() + 1) // 2, 0
-    if shape == pcbnew.PAD_SHAPE_CIRCLE:
-        return 0, 0, (sx + 1) // 2
+        return None
     if shape == pcbnew.PAD_SHAPE_OVAL:
         if sx >= sy:
-            return (sx - sy + 1) // 2, 0, (sy + 1) // 2
-        return 0, (sy - sx + 1) // 2, (sx + 1) // 2
+            return c.x, c.y, (sx - sy + 1) // 2, 0, (sy + 1) // 2
+        return c.x, c.y, 0, (sy - sx + 1) // 2, (sx + 1) // 2
     if shape == pcbnew.PAD_SHAPE_ROUNDRECT:
         rr = pad.GetRoundRectCornerRadius(layer)
-        return (sx + 1) // 2 - rr, (sy + 1) // 2 - rr, rr
-    if shape in (pcbnew.PAD_SHAPE_RECTANGLE, pcbnew.PAD_SHAPE_CHAMFERED_RECT):
-        return (sx + 1) // 2, (sy + 1) // 2, 0
-    bb = pad.GetBoundingBox()
-    return (bb.GetWidth() + 1) // 2, (bb.GetHeight() + 1) // 2, 0
+        return c.x, c.y, (sx + 1) // 2 - rr, (sy + 1) // 2 - rr, rr
+    if shape == pcbnew.PAD_SHAPE_RECTANGLE:
+        return c.x, c.y, (sx + 1) // 2, (sy + 1) // 2, 0
+    return None
+
+
+def pad_polygon(pad, layer, error=pcbnew.ERROR_OUTSIDE):
+    poly = pcbnew.SHAPE_POLY_SET()
+    pad.TransformShapeToPolygon(poly, layer, 0, 2000, error)
+    poly.Simplify()
+    return poly
+
+
+def pad_box(pad, layer):
+    """(x, y, hw, hh, r): one rounded rectangle that contains the pad's copper."""
+    one = pad_simple(pad, layer)
+    if one:
+        return one
+    bb = pad_polygon(pad, layer).BBox()
+    return bb.GetCenter().x, bb.GetCenter().y, (bb.GetWidth() + 1) // 2 + 1, (bb.GetHeight() + 1) // 2 + 1, 0
+
+
+def outlines_of(poly):
+    out = []
+    for k in range(poly.OutlineCount()):
+        for line in [poly.Outline(k)] + [poly.Hole(k, h) for h in range(poly.HoleCount(k))]:
+            pts = [(line.CPoint(i).x, line.CPoint(i).y) for i in range(line.PointCount())]
+            if len(pts) >= 3:
+                out.append(pts)
+    return out
+
+
+def rows(outlines, step):
+    """Rows of a shape (even-odd): (outer, inner) lists of (x0, y0, x1, y1). The outer boxes cover
+    the shape, the inner ones lie inside it. The same as `rows` in router/src/dsn.rs."""
+    ys = sorted({y for o in outlines for _, y in o})
+    edges = []
+    for o in outlines:
+        for (ax, ay), (bx, by) in zip(o, o[1:] + o[:1]):
+            if ay != by:
+                edges.append((ax, ay, bx, by) if ay < by else (bx, by, ax, ay))
+    done = []  # (y0, y1, [[outer left, outer right, inner left, inner right]])
+    for ya0, yb0 in zip(ys, ys[1:]):
+        cross = [e for e in edges if e[1] <= ya0 and e[3] >= yb0]
+        n = max(1, math.ceil((yb0 - ya0) / step)) if any(e[0] != e[2] for e in cross) else 1
+        cuts = [ya0 + (yb0 - ya0) * k // n for k in range(n + 1)]
+        for ya, yb in zip(cuts, cuts[1:]):
+            at = lambda e, y: e[0] + (e[2] - e[0]) * (y - e[1]) / (e[3] - e[1])
+            xs = sorted(((at(e, ya), at(e, yb)) for e in cross), key=sum)
+            spans = [[min(p), max(q), max(p), min(q)] for p, q in zip(xs[::2], xs[1::2])]
+            if done and yb - done[-1][0] <= step and len(done[-1][2]) == len(spans) and all(a[0] < b[1] and b[0] < a[1] for a, b in zip(done[-1][2], spans)):
+                last = done.pop()
+                spans = [[min(a[0], b[0]), max(a[1], b[1]), max(a[2], b[2]), min(a[3], b[3])] for a, b in zip(last[2], spans)]
+                ya = last[0]
+            done.append((ya, yb, spans))
+    outer = [(math.floor(s[0]), ya, math.ceil(s[1]), yb) for ya, yb, spans in done for s in spans]
+    inner = [(math.ceil(s[2]), ya, math.floor(s[3]), yb) for ya, yb, spans in done for s in spans if math.floor(s[3]) - math.ceil(s[2]) >= 2]
+    return outer, inner
+
+
+def pad_pieces(pad, layer):
+    """(land, cover), each a list of (x, y, hw, hh, r). A track may end on a `land` piece: they lie on
+    the pad's copper. `cover` pieces contain all of it; the list is empty if `land` does already."""
+    one = pad_simple(pad, layer)
+    if one:
+        return [one], []
+    narrow = min(pad.GetSize(layer).x, pad.GetSize(layer).y)
+    bb = pad_polygon(pad, layer).BBox()
+    if pad.GetShape(layer) == pcbnew.PAD_SHAPE_CUSTOM:
+        narrow = min(bb.GetWidth(), bb.GetHeight())
+    # Fine rows on a fine pin, where every bit of room counts, and no more than about 80 of them.
+    step = max(10_000, min(50_000, narrow // 16), bb.GetHeight() // 80)
+    box = lambda b: ((b[0] + b[2]) // 2, (b[1] + b[3]) // 2, (b[2] - b[0] + 1) // 2, (b[3] - b[1] + 1) // 2, 0)
+    cover = [box(b) for b in rows(outlines_of(pad_polygon(pad, layer)), step)[0]]
+    # Rows touch their neighbours, so the pad stays one piece of copper to the checker.
+    land = [box(b) for b in rows(outlines_of(pad_polygon(pad, layer, pcbnew.ERROR_INSIDE)), step)[1]]
+    # The piece under the pad's own point first: tracks aim at it.
+    c = pad.GetPosition() if pad.GetShape(layer) == pcbnew.PAD_SHAPE_CUSTOM else pad.ShapePos(layer)
+    land.sort(key=lambda i: (max(0, abs(i[0] - c.x) - i[2]) + max(0, abs(i[1] - c.y) - i[3]), abs(i[1] - c.y)))
+    return (land, cover) if land else (cover, [])
 
 
 def polygon_rects(poly, step):
@@ -359,6 +482,15 @@ def project_classes(board_path):
     return classes, patterns, ns.get("netclass_assignments") or {}
 
 
+def project_setting(board_path, *keys):
+    """A value under board.design_settings in the project file beside the board, or None."""
+    pro = os.path.splitext(board_path)[0] + ".kicad_pro"
+    v = json.load(open(pro)).get("board", {}).get("design_settings", {}) if os.path.exists(pro) else {}
+    for k in keys:
+        v = v.get(k) if isinstance(v, dict) else None
+    return v
+
+
 def resolve_class(net, patterns, explicit):
     import fnmatch
     if net in explicit:
@@ -381,7 +513,7 @@ def choose_grid(pads, lx, ly, wmin, cmin, edge_clr, forced_mm):
     for p in pads:
         if p.GetNetCode() <= 0:
             continue
-        pos = p.GetPosition()
+        pos = p.ShapePos(p.GetPrincipalLayer())
         bb = p.GetBoundingBox()
         if bb.GetHeight() < bb.GetWidth():
             marks.append((1, ly(pos.y)))
@@ -542,6 +674,10 @@ def export(args):
     o.add("pitch", pitch)
     o.add("grid", gx, gy)
     o.add("hole_clearance", hole_clr)
+    neck = args.neck or project_setting(args.board, "rules", "min_track_width") or 0.127
+    # As a comment, so that programs built before this line existed still read the file.
+    o.add("#neck", int(round(neck * NM)))
+    o.add("#copper_to_hole", max(ds.m_HoleClearance, 0))
     for k, name in enumerate(names):
         d = "h" if k % 2 == 0 else "v"
         o.add("layer", name, d, *(["plane"] if k in plane_layers else []))
@@ -629,28 +765,47 @@ def export(args):
             island_of[id(p)] = clusters[key]
 
     # Pads.
+    lone_island = 1_000_000  # beyond the numbers of the joined ones
     for p in pads:
         net = p.GetNetname() if p.GetNetCode() > 0 else ""
         pos = p.GetPosition()
         bits = layer_bits(board, layers, p.IsOnLayer)
         if bits:
-            first = next(lid for lid in layers if p.IsOnLayer(lid))
-            hw, hh, r = pad_shape(p, first)
             clr = used[net_class[net]][0].GetClearance() if net in net_class else ds.m_MinClearance
-            lc = p.GetLocalClearance()
+            # A pad's own clearance, or else its footprint's.
+            lc = p.GetLocalClearance() or p.GetParentFootprint().GetLocalClearance()
             if lc:
                 clr = max(clr, lc)
-            if net in ids:
-                # A poured net's pads are terminals too: swiftroute skips the net if every pad is on one
-                # of its zone layers, and otherwise fans the others out to the zone with vias.
-                tag = "pad"
-                extra = [island_of[id(p)]] if island_of.get(id(p)) else []
-                o.add(tag, ids[net], bits, lx(pos.x), ly(pos.y), hw, hh, r, clr, *extra)
-                o.add("pin", safe_name(f"{p.GetParentFootprint().GetReference()}.{p.GetNumber() or '?'}"))
-            else:
-                # A pad on no net: copper that every net keeps clear of.
-                o.add("item", 0, bits, lx(pos.x), ly(pos.y), hw, hh, r, clr)
-                o.add("pin", safe_name(f"{p.GetParentFootprint().GetReference()}.{p.GetNumber() or '?'}"))
+            if p.GetDrillSizeX() > 0:
+                # A thin ring brings the hole closer to other copper than holes may come.
+                ring = min(p.GetSize(p.GetPrincipalLayer()).x - p.GetDrillSizeX(), p.GetSize(p.GetPrincipalLayer()).y - p.GetDrillSizeY()) // 2
+                off = p.GetOffset(p.GetPrincipalLayer())
+                clr = max(clr, ds.m_HoleClearance - max(0, ring - max(abs(off.x), abs(off.y))))
+            pin = safe_name(f"{p.GetParentFootprint().GetReference()}.{p.GetNumber() or '?'}")
+            # A pad may have another shape on another layer.
+            shapes = {}
+            for k, lid in enumerate(layers):
+                if bits >> k & 1:
+                    land, cover = pad_pieces(p, lid)
+                    key = (tuple(land), tuple(cover))
+                    shapes[key] = shapes.get(key, 0) | 1 << k
+            isl = island_of.get(id(p))
+            if not isl and (len(shapes) > 1 or any(len(k[0]) > 1 for k in shapes)):
+                # The pieces of one pad are one terminal.
+                isl = lone_island
+                lone_island += 1
+            for (land, cover), on in shapes.items():
+                for x, y, hw, hh, r in land:
+                    if net in ids:
+                        # A poured net's pads are terminals too: swiftroute skips the net if every pad is on one
+                        # of its zone layers, and otherwise fans the others out to the zone with vias.
+                        o.add("pad", ids[net], on, lx(x), ly(y), hw, hh, r, clr, *([isl] if isl else []))
+                    else:
+                        # A pad on no net: copper that every net keeps clear of.
+                        o.add("item", 0, on, lx(x), ly(y), hw, hh, r, clr)
+                    o.add("pin", pin)
+                for x, y, hw, hh, r in cover:
+                    o.add("item", ids.get(net, 0), on, lx(x), ly(y), hw, hh, r, clr)
         if p.GetDrillSizeX() > 0:
             dr = (max(p.GetDrillSizeX(), p.GetDrillSizeY()) + 1) // 2
             o.add("hole", lx(pos.x), ly(pos.y), dr)
@@ -690,6 +845,9 @@ def export(args):
                 # the hole clearance; tracks may still reach the tie's pads.
                 hc = ds.m_HoleClearance
                 o.add("keepout", 0, lx(cx), ly(cy), (x1 - x0 + 1) // 2 + hc, (y1 - y0 + 1) // 2 + hc, "novia")
+
+    if args.mask != "none" and project_setting(args.board, "rule_severities", "solder_mask_bridge") != "ignore":
+        mapping["mask_openings"] = write_mask(o, board, layers, pads, ids, min(clrs), lx, ly, step_g)
 
     # Guarded pours: a pour of a power net is copper the board relies on, and a signal track through
     # it splits it (found on BLDC: a track cut the F.Cu VBUS pour in two). Fill the zones in memory
@@ -771,9 +929,8 @@ def export(args):
                 grow = z.GetThermalReliefGap() + z.GetThermalReliefSpokeWidth()
                 if args.thermal == "roomy" and not pth and crowded(p, k, 2 * grow + ds.m_MinClearance + 2 * pitch):
                     continue
-                hw, hh, r = pad_shape(p, lid)
-                pos = p.GetPosition()
-                o.add("item", ids[net], 1 << k, lx(pos.x), ly(pos.y), hw, hh, r + grow, ds.m_MinClearance)
+                x, y, hw, hh, r = pad_box(p, lid)
+                o.add("item", ids[net], 1 << k, lx(x), ly(y), hw, hh, r + grow, ds.m_MinClearance)
                 rings += 1
         mapping["thermal_rings"] = rings
 
@@ -791,6 +948,7 @@ def export(args):
             bits = layer_bits(board, layers, t.IsOnLayer)
             r = (t.GetWidth(layers[0]) + 1) // 2 if hasattr(t, "GetWidth") else 300_000
             isl = []
+            clr = max(clr, ds.m_HoleClearance - max(0, r - (t.GetDrillValue() + 1) // 2))
             o.add(tag, nid, bits | VIA, lx(pos.x), ly(pos.y), 0, 0, r, clr, *isl)
             o.add("hole", lx(pos.x), ly(pos.y), (t.GetDrillValue() + 1) // 2)
             continue
@@ -807,8 +965,8 @@ def export(args):
             for (x, y, hw, hh, rr) in seg_items(lx(ax), ly(ay), lx(bx), ly(by), r, step):
                 o.add(tag if not (tag == "pad" and nid == 0) else "item", nid, 1 << k, x, y, hw, hh, rr, clr)
 
-    # Rule areas.
-    for z in board.Zones():
+    # Rule areas, on the board and in its footprints.
+    for z in list(board.Zones()) + [z for fp in board.GetFootprints() for z in fp.Zones()]:
         if not z.GetIsRuleArea():
             continue
         bits = layer_bits(board, layers, lambda lid: lid in list(z.GetLayerSet().CuStack()))
@@ -1153,6 +1311,8 @@ def main():
     e.add_argument("--thermal", choices=["pth", "roomy", "all", "none"], default="pth")
     e.add_argument("--guard-pours", choices=["auto", "all", "none"], default="auto")
     e.add_argument("--trust-zones", choices=["all", "planes"], default="all")
+    e.add_argument("--mask", choices=["auto", "none"], default="auto", help="keep tracks out of solder-mask openings (auto: unless the project ignores solder-mask bridges)")
+    e.add_argument("--neck", type=float, help="narrowest track, in mm, on the last bit into a fine pin (default: the project's minimum width, or 0.127 if it sets none)")
     e.add_argument("--pour", action="append", default=[])
     e.add_argument("--route", action="append", default=[])
     e.add_argument("--priority", action="append", default=[])

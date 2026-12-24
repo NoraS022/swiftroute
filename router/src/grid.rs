@@ -285,6 +285,7 @@ pub fn build(b: &Board, g: &Grid) -> Maps {
 
         // Vias: the copper disc on every layer, and the drill against other holes.
         let vr = c.via_d / 2;
+        let vc = b.via_clearance(c.clearance, c.via_d, c.via_drill);
         let dr = c.via_drill / 2;
         let mut via = vec![0u32; g.plane()];
         let mut j = 0;
@@ -304,7 +305,7 @@ pub fn build(b: &Board, g: &Grid) -> Maps {
             if f.layers & (copper | VIA | DRILL) == 0 {
                 continue;
             }
-            let reach = larger(vr, dr) + f.r + larger(larger(c.clearance, f.clr), b.hole_clearance);
+            let reach = larger(vr, dr) + f.r + larger(larger(vc, f.clr), b.hole_clearance);
             let (i0, j0, i1, j1) = g.span(f.x, f.y, f.hw, f.hh, reach);
             let mut j = j0;
             while j <= j1 {
@@ -313,7 +314,7 @@ pub fn build(b: &Board, g: &Grid) -> Maps {
                     let (x, y) = g.center(i, j);
                     let at = j * g.nx + i;
                     if f.layers & (copper | VIA) != 0 {
-                        let disc = Item { net: 0, layers: copper | VIA, x, y, hw: 0, hh: 0, r: vr, clr: c.clearance };
+                        let disc = Item { net: 0, layers: copper | VIA, x, y, hw: 0, hh: 0, r: vr, clr: vc };
                         if !apart(&disc, f) {
                             via[at] = owner_after(via[at], f, false);
                         }
@@ -342,9 +343,10 @@ pub fn build(b: &Board, g: &Grid) -> Maps {
                 let o = &b.classes[m];
                 let clr = larger(c.clearance, o.clearance);
                 t.push(offsets(g.pitch, c.width[l] / 2 + o.width[l] / 2 + clr));
-                t.push(offsets(g.pitch, c.width[l] / 2 + o.via_d / 2 + clr));
-                v.push(offsets(g.pitch, vr + o.width[l] / 2 + clr));
-                v.push(offsets(g.pitch, vr + o.via_d / 2 + clr));
+                let oc = b.via_clearance(o.clearance, o.via_d, o.via_drill);
+                t.push(offsets(g.pitch, c.width[l] / 2 + o.via_d / 2 + larger(c.clearance, oc)));
+                v.push(offsets(g.pitch, vr + o.width[l] / 2 + larger(vc, o.clearance)));
+                v.push(offsets(g.pitch, vr + o.via_d / 2 + larger(vc, oc)));
                 m += 1;
             }
             tracks.push(t);
@@ -357,4 +359,69 @@ pub fn build(b: &Board, g: &Grid) -> Maps {
         k += 1;
     }
     maps
+}
+
+/// One changed entry of the maps: which map (0 allow, 1 step, 2 via), class, index, old value.
+pub type Undo = Vec<(u8, usize, usize, u32)>;
+
+/// Closes the maps around one more piece of fixed copper: a stub, chosen after they were built.
+/// What it changes is added to `undo`.
+pub fn add_fixed(maps: &mut Maps, b: &Board, g: &Grid, f: &Item, undo: &mut Undo) {
+    let half = g.pitch / 2;
+    let copper = b.copper_mask();
+    let mut close = |what: u8, k: usize, map: &mut Vec<u32>, at: usize| {
+        let new = owner_after(map[at], f, false);
+        if new != map[at] {
+            undo.push((what, k, at, map[at]));
+            map[at] = new;
+        }
+    };
+    for k in 0..b.classes.len() {
+        let c = &b.classes[k];
+        let clr = larger(c.clearance, f.clr);
+        for l in (0..g.nl).filter(|l| f.layers & (1 << l) != 0 && !b.layers[*l].plane) {
+            let r = c.width[l] / 2;
+            let (i0, j0, i1, j1) = g.span(f.x, f.y, f.hw, f.hh, g.pitch + r + f.r + clr);
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    let (x, y) = g.center(i, j);
+                    let at = g.at(i, j, l);
+                    let point = Item { net: 0, layers: 1 << l, x, y, hw: 0, hh: 0, r, clr: c.clearance };
+                    if !apart(&point, f) {
+                        close(0, k, &mut maps.allow[k], at);
+                    }
+                    for d in (0..4).filter(|d| !(*d == 3 && x < half)) {
+                        if !apart(&step_item(g, x, y, d, l, r, c.clearance), f) {
+                            close(1, k, &mut maps.step[k], at * 4 + d);
+                        }
+                    }
+                }
+            }
+        }
+        let vr = c.via_d / 2;
+        let vc = b.via_clearance(c.clearance, c.via_d, c.via_drill);
+        let (i0, j0, i1, j1) = g.span(f.x, f.y, f.hw, f.hh, vr + f.r + larger(vc, f.clr));
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let (x, y) = g.center(i, j);
+                let disc = Item { net: 0, layers: copper | VIA, x, y, hw: 0, hh: 0, r: vr, clr: vc };
+                if f.layers & copper != 0 && !apart(&disc, f) {
+                    close(2, k, &mut maps.via_allow[k], j * g.nx + i);
+                }
+            }
+        }
+    }
+}
+
+/// Takes back everything `add_fixed` did after `undo` had `keep` entries.
+pub fn take_back(maps: &mut Maps, undo: &mut Undo, keep: usize) {
+    while undo.len() > keep {
+        if let Some((what, k, at, old)) = undo.pop() {
+            match what {
+                0 => maps.allow[k][at] = old,
+                1 => maps.step[k][at] = old,
+                _ => maps.via_allow[k][at] = old,
+            }
+        }
+    }
 }

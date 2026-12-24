@@ -55,12 +55,12 @@ fn items(b: &Board, c: &Copper) -> Vec<Item> {
     if c.drill != 0 {
         let all = b.copper_mask() & COPPER;
         return vec![
-            Item { net: c.net, layers: all | VIA, x: c.x1, y: c.y1, hw: 0, hh: 0, r: c.w / 2, clr },
+            Item { net: c.net, layers: all | VIA, x: c.x1, y: c.y1, hw: 0, hh: 0, r: c.w / 2, clr: b.via_clearance(clr, c.w, c.drill) },
             Item { net: c.net, layers: DRILL, x: c.x1, y: c.y1, hw: 0, hh: 0, r: c.drill / 2, clr: b.hole_clearance },
         ];
     }
     let (dx, dy) = (c.x1.abs_diff(c.x2), c.y1.abs_diff(c.y2));
-    let n = if dx == 0 || dy == 0 { 1 } else { (dx.max(dy) * FINE + b.pitch - 1) / b.pitch };
+    let n = if dx == 0 || dy == 0 { 1 } else { ((dx.max(dy) * FINE + b.pitch - 1) / b.pitch).max(dx.max(dy).div_ceil(crate::escape::STEP)) };
     let at = |a: u64, z: u64, k: u64| if z >= a { a + (z - a) * k / n } else { a - (a - z) * k / n };
     let mut out = Vec::new();
     let mut k = 0;

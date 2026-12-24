@@ -76,7 +76,6 @@ On the 80 BLDC nets that Freerouting 2.4.1 also finished, SwiftRoute used 86 via
 
 **How far to trust it.** The checker's code was formally proved to meet its specification, with proofs that aren't part of this repository. `cargo test` compares it with a second, plainly written copy of that specification on millions of cases. The router is ordinary safe Rust with no claim beyond that. Run KiCad's DRC on every finished board.
 
-**Known fault:** the KiCad bridge misplaces pads whose copper isn't centred on their anchor point, such as those of the Raspberry Pi Pico footprint. The router can then short them, and the checker, reading the same file, says clean. KiCad's DRC finds it.
 
 ## License
 

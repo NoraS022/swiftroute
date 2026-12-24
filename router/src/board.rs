@@ -86,6 +86,11 @@ pub struct Board {
     /// The position of cell (0, 0).
     pub grid0: (u64, u64),
     pub hole_clearance: u64,
+    /// The narrowest track that may lead into a fine pin; 0 if the file doesn't say. From a `#neck`
+    /// line, which older programs take for a comment.
+    pub neck: u64,
+    /// Hole to other copper; 0 if the file doesn't say. From a `#copper_to_hole` line.
+    pub copper_to_hole: u64,
     pub layers: Vec<Layer>,
     pub classes: Vec<Class>,
     /// Indexed by net id; net 0 is a placeholder for keepouts.
@@ -108,6 +113,38 @@ pub struct Board {
 }
 
 impl Board {
+    /// The clearance around a via: its net's, or more where the ring is so thin that the hole would come
+    /// closer to other copper than holes may.
+    pub fn via_clearance(&self, clearance: u64, via_d: u64, drill: u64) -> u64 {
+        clearance.max(self.copper_to_hole.saturating_sub(via_d.saturating_sub(drill) / 2))
+    }
+
+    /// The same board on a grid of another pitch.
+    pub fn regrid(&mut self, pitch: u64) {
+        let shift = |g: u64, from: u64| from + (g - from) % pitch;
+        self.grid0 = (shift(self.grid0.0, self.area.x0.min(self.grid0.0)), shift(self.grid0.1, self.area.y0.min(self.grid0.1)));
+        self.pitch = pitch;
+    }
+
+    /// Other pitches worth a try when nets are left open: the ones on which the tightest tracks run side
+    /// by side without waste, straight (a quarter or a half of width + clearance) or slanted (√2 of that).
+    pub fn other_pitches(&self) -> Vec<u64> {
+        let mut used: Vec<bool> = vec![false; self.classes.len()];
+        self.nets.iter().skip(1).filter(|n| !n.pour).for_each(|n| used[n.class] = true);
+        let tight = self.classes.iter().zip(&used).filter(|c| *c.1).map(|c| c.0.width.iter().min().unwrap_or(&0) + c.0.clearance).min().unwrap_or(0);
+        let mut out: Vec<u64> = Vec::new();
+        for p in [tight as f64 / 4.0, tight as f64 / 8f64.sqrt(), tight as f64 / 2.0] {
+            // Even, and in steps that a session file can write.
+            let p = (p / 200.0 - 0.001).ceil() as u64 * 200;
+            let cells = (self.area.x1 - self.area.x0) / p.max(1) * ((self.area.y1 - self.area.y0) / p.max(1)) * self.layers.len() as u64;
+            // The router's maps take about this much a cell. A board shouldn't need gigabytes for a second try.
+            if p >= 50_000 && cells * (40 + 36 * self.classes.len() as u64) <= 1_000_000_000 && out.iter().chain([&self.pitch]).all(|q| p.abs_diff(*q) * 40 > p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
     /// The board without its copper: layers, classes, nets, noise and guards.
     pub fn shell(&self) -> Board {
         Board {
@@ -117,6 +154,8 @@ impl Board {
             pitch: self.pitch,
             grid0: self.grid0,
             hole_clearance: self.hole_clearance,
+            neck: self.neck,
+            copper_to_hole: self.copper_to_hole,
             layers: self.layers.clone(),
             classes: self.classes.clone(),
             nets: self.nets.clone(),
@@ -218,6 +257,16 @@ fn find_class(classes: &Vec<Class>, name: &[u8]) -> Option<usize> {
     None
 }
 
+/// A number that the file gives in a comment, so that older programs can still read it.
+fn aside(bytes: &[u8], word: &[u8]) -> u64 {
+    for line in bytes.split(|c| *c == b'\n') {
+        if let Some(v) = line.strip_prefix(word) {
+            return nat(v.trim_ascii()).unwrap_or(0) as u64;
+        }
+    }
+    0
+}
+
 pub fn load(path: &str) -> Result<Board, String> {
     let bytes = read(path)?;
     let all = lines(&bytes);
@@ -231,6 +280,8 @@ pub fn load(path: &str) -> Result<Board, String> {
         pitch: 0,
         grid0: (0, 0),
         hole_clearance: 0,
+        neck: aside(&bytes, b"#neck "),
+        copper_to_hole: aside(&bytes, b"#copper_to_hole "),
         layers: Vec::new(),
         classes: Vec::new(),
         nets: Vec::new(),
