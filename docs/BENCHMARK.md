@@ -338,7 +338,7 @@ BLDC v3 from its DSN file with `--edge 0.4 --route-planes --plane-only In1.Cu`, 
 
 ## Against the other open-source routers, 2026-12-24
 
-> **The rows for Freerouting, fastroute and "SwiftRoute, from DSN" are wrong on the public boards.** Their DSN files were exported without the project file, so they carried KiCad's default rules (0.2 mm tracks and clearances) in place of the board's own on eight of the ten boards. A rerun with correct files is under way.
+> **Corrected on the same day.** At first the DSN files of the public boards were exported without the project file, so they carried KiCad's default rules (0.2 mm tracks and clearances) in place of the board's own on eight of ten boards. Freerouting, fastroute and SwiftRoute from DSN were run again with correct files, and the figures here are the new ones. Freerouting went from 6 clean boards to 8.
 
 SwiftRoute at commit 9355828, unchanged, against nine other routers on 16 boards. These are first attempts: nothing in SwiftRoute was tuned on these results, and the faults they showed are listed below.
 
@@ -354,13 +354,13 @@ SwiftRoute at commit 9355828, unchanged, against nine other routers on 16 boards
 
 | Router | Clean boards: public / random / all | Connections made | DRC errors: copper / solder mask | Vias, against SwiftRoute | Track, against SwiftRoute |
 |---|---|---|---|---|---|
-| KiCadRoutingTools 376728b | **8** / 6 / **14** | **99.2%** | 13 / 0 | 1.84× | 1.02× |
+| KiCadRoutingTools 376728b | **8** / 6 / **14** | 99.2% | 13 / 0 | 1.84× | 1.02× |
 | trouting e795e70 | **8** / 6 / **14** | 98.1% | **0** / 12 | 1.57× | 1.02× |
-| TraceMaker 0.12.1 | 7 / 5 / 12 | **99.2%** | 1 / 0 | 1.42× | 1.04× |
+| TraceMaker 0.12.1 | 7 / 5 / 12 | 99.2% | 1 / 0 | 1.42× | 1.04× |
 | **SwiftRoute, KiCad bridge** | 5 / 6 / 11 | 93.0% | 19 / 23 | **1×** | **1×** |
-| **SwiftRoute, from DSN** | 5 / 6 / 11 | 85.9% | 2 / 10 | 1.02× | **1×** |
-| fastroute 0.2.0 | 4 / 6 / 10 | 96.8% | 12 / 23 | 1.40× | 1.16× |
-| Freerouting 2.6.0 | 2 / 4 / 6 | 98.5% | 40 / 14 | 1.57× | 1.15× |
+| **SwiftRoute, from DSN** | 5 / 6 / 11 | 90.1% | 5 / 23 | 0.99× | **1×** |
+| fastroute 0.2.0 | 4 / 6 / 10 | 98.2% | 5 / 42 | 1.39× | 1.15× |
+| Freerouting 2.6.0 | 4 / 4 / 8 | **99.5%** | 44 / 23 | 1.48× | 1.16× |
 | Kelvin 0.2.3 | 2 / 1 / 3 | 94.0% | **0** / 0 | 1.47× | 1.22× |
 | tscircuit 0.0.1192 | 0 / 0 / 0 | 96.7% | 2,696 / 240 | 1.84× | 1.23× |
 | kicad-tools 32aa03d | 0 / 0 / 0 | 60.7% | 72 / 14 | – | – |
@@ -371,11 +371,11 @@ Vias and track are compared only on boards that both routers connected fully. Ki
 
 | Router | Routing time, median / total | With file conversion, median | CPU time, total | Cores, average | Peak memory, median / highest |
 |---|---|---|---|---|---|
-| fastroute | **3.3** / 280 s | **3.5 s** | 994 s | 3.6 | 723 / 1,275 MB |
-| **SwiftRoute, from DSN** | 7.4 / **251 s** | 7.7 s | **247 s** | 1.0 | 114 / **153 MB** |
+| fastroute | 3.8 / 231 s | 4.2 s | 865 s | 3.7 | 803 / 1,258 MB |
+| **SwiftRoute, from DSN** | 8.7 / 223 s | 9.1 s | 218 s | 1.0 | 114 / 216 MB |
 | **SwiftRoute, KiCad bridge** | 8.1 / 318 s | 16.1 s | 313 s | 1.0 | **113** / 195 MB |
 | tscircuit | 11.8 / 541 s | 12.3 s | 746 s | 1.4 | 464 / 692 MB |
-| Freerouting | 12.9 / 1,174 s | 13.1 s | 2,775 s | 2.4 | 1,261 / 3,582 MB |
+| Freerouting | 12.4 / 493 s | 12.6 s | 1,369 s | 2.8 | 1,320 / 2,587 MB |
 | trouting | 18.0 / 418 s | 18.0 s | 3,011 s | 7.2 | 2,831 / 3,934 MB |
 | KiCadRoutingTools | 23.4 / 664 s | 23.4 s | 659 s | 1.0 | 589 / 1,331 MB |
 | Kelvin | 35.2 / 554 s | 35.8 s | 677 s | 1.2 | 245 / 1,168 MB |
@@ -391,15 +391,15 @@ The bridge's export takes 1.6 to 25 s. The DSN files were written beforehand by 
 | Board (connections) | KiCadRoutingTools | trouting | TraceMaker | SwiftRoute, bridge | SwiftRoute, DSN | fastroute | Freerouting | Kelvin | tscircuit | kicad-tools |
 |---|---|---|---|---|---|---|---|---|---|---|
 | water-level-monitor (52) | clean | clean | clean | clean | clean | clean | clean | clean | 24 err | 1 open, 1 err |
-| dual-ipex-csi-interposer (85) | 3 open | clean | clean | clean | clean | clean | 4 err | 10 open | 17 err | 46 open |
-| si-test-board (107) | clean | 12 err | 5 open | 10 err | 10 err | 23 err | 14 err | 20 open | 43 open, 43 err | 103 open |
-| pic-programmer (125) | clean | clean | 4 open | 2 err | 2 err | 4 err | 1 err | clean | 87 err | 10 open |
+| dual-ipex-csi-interposer (85) | 3 open | clean | clean | clean | clean | clean | clean | 10 open | 17 err | 46 open |
+| si-test-board (107) | clean | 12 err | 5 open | 10 err | 23 err | 41 err | 23 err | 20 open | 43 open, 43 err | 103 open |
+| pic-programmer (125) | clean | clean | 4 open | 2 err | 2 err | 1 err | 1 err | clean | 87 err | 10 open |
 | rp2040-devboard (135) | 16 open, 13 err | 43 open | 9 open | 119 open | 112 open | 14 open | 11 open, 20 err | 22 open | 1171 err | 91 open, 4 err |
 | ecp5-bga381-ft2232 (144) | clean | clean | clean | clean | clean | clean | clean | 1 open | 25 open, 36 err | 5 open |
-| rp2040-minimal (150) | clean | clean | clean | clean | clean | 8 open, 6 err | 1 err | 17 open | 176 err | 21 open |
-| ender3-loadcell (157) | clean | clean | clean | 38 open | 120 open | 32 open | 2 err | 18 open | 71 err | 95 open, 2 err |
+| rp2040-minimal (150) | clean | clean | clean | clean | clean | 1 err | 13 err | 17 open | 176 err | 21 open |
+| ender3-loadcell (157) | clean | clean | clean | 38 open | 111 open | 26 open | clean | 18 open | 71 err | 95 open, 2 err |
 | pico-vga (180) | clean | clean | clean | 30 err | clean | clean | 3 err | 7 open | 80 err | 94 open, 31 err |
-| pmod-i3c-sensor (182) | clean | clean | clean | clean | 84 open | 18 open, 2 err | 22 open, 6 err | 23 open | 5 open, 92 err | 93 open, 3 err |
+| pmod-i3c-sensor (182) | clean | clean | clean | clean | 3 err | 1 open, 4 err | 4 err | 23 open | 5 open, 92 err | 93 open, 3 err |
 | motor3 (141) | clean | clean | clean | clean | clean | clean | clean | 5 open | 215 err | 6 open, 4 err |
 | power3 (126) | clean | clean | clean | clean | clean | clean | clean | clean | 212 err | 4 open, 4 err |
 | sensor3 (170) | clean | clean | 1 err | clean | clean | clean | 1 err | 3 open | 247 err | 80 open, 11 err |
@@ -438,15 +438,17 @@ Measured by Koppar's `quality.py`; medians over the boards each router connected
 | trouting | 9 | 0.4% | 16.5% | 0.20 mm | 4.81 mm |
 | TraceMaker | 7 | 0.6% | 15.8% | 0.71 mm | 3.58 mm |
 | **SwiftRoute, bridge** | 8 | 0% | 14.2% | 0.50 mm | 5.00 mm |
-| **SwiftRoute, DSN** | 7 | 0% | 8.1% | 0.38 mm | 10.47 mm |
-| Freerouting | 8 | 0.8% | 0% | 0.80 mm | 5.25 mm |
-| fastroute | 6 | 0.7% | 0% | 2.76 mm | 30.75 mm |
+| **SwiftRoute, DSN** | 8 | 0% | 35.5% | 0.34 mm | 4.43 mm |
+| Freerouting | 9 | 0.4% | 4.0% | 0.39 mm | 4.45 mm |
+| fastroute | 7 | 0.5% | 10.1% | 0.38 mm | 12.25 mm |
 
 "Over ground" mostly shows who pours a ground plane. The pours were removed from the boards and only KiCadRoutingTools adds one back.
 
 ### What SwiftRoute got wrong
 
-1. **Shorts that its own checker calls clean** (pico-vga, 13 shorts and 17 errors that go with them; pic-programmer, 1 short). `pad_shape` in `bridge/kicad_bridge.py` puts a pad's copper at its anchor point. When the copper sits to one side, as on 43 pads of the Pico footprint, the router and the checker both look in the wrong place. pico-vga is clean from DSN. pic-programmer has the short from DSN too; the cause there isn't confirmed.
+All three are fixed since: see [the next section](#after-the-fixes-2026-12-24).
+
+1. **Shorts that its own checker calls clean** (pico-vga, 13 shorts and 17 errors that go with them; pic-programmer, 1 short). `pad_shape` in `bridge/kicad_bridge.py` puts a pad's copper at its anchor point. When the copper sits to one side, as on 43 pads of the Pico footprint, the router and the checker both look in the wrong place. pico-vga is clean from DSN. From DSN, pic-programmer has another short: a track crosses copper text, which KiCad leaves out of DSN files. Freerouting and fastroute run into the same text.
 2. **Pins 0.4 mm apart** (rp2040-devboard, ender3-loadcell). The grid has no legal point at some pads, so their nets stay open. On rp2040-devboard, 0.2 mm tracks with 0.2 mm clearance leave no slack at all, and the chip is turned 45°.
 3. **Solder-mask openings are ignored** (si-test-board). Tracks pass where KiCad reports a solder-mask bridge.
 
@@ -473,3 +475,69 @@ Measured by Koppar's `quality.py`; medians over the boards each router connected
 | KiCad | has no router for whole boards |
 
 Links: [KiCadRoutingTools](https://github.com/drandyhaas/KiCadRoutingTools), [trouting](https://github.com/TommyHolt/trouting), [TraceMaker](https://github.com/DingoOz/TraceMaker), [fastroute](https://github.com/parisxmas/fastroute), [Freerouting](https://github.com/freerouting/freerouting), [Kelvin](https://github.com/hridaya423/kelvin), [tscircuit](https://github.com/tscircuit/tscircuit-autorouter), [kicad-tools](https://github.com/2AMLogic/kicad-tools).
+
+## After the fixes, 2026-12-24
+
+What commits 98f56c3 and dfdd08b changed, measured the same way as above: KiCad's DRC as judge, 300 s and 1.5 GB per board, one run each. The fixes are off-centre pad copper, ways out for fine pins, solder-mask openings, several KiCad rules that were not read, and a second run on another grid or seed when a few connections stay open.
+
+### The same 16 boards
+
+These boards showed the faults and were used to fix them, so this says the faults are gone. It doesn't say how a new board will go; the next part is about that.
+
+| | Clean: public / random / all | Connections made | DRC errors | Routing time, median / total | Peak memory, median / highest |
+|---|---|---|---|---|---|
+| Bridge, before | 5 / 6 / 11 | 93.0% | 42 | 8.1 / 318 s | 113 / 195 MB |
+| **Bridge, after** | **9 / 6 / 15** | **99.8%** | **0** | 10.0 / 440 s | 114 / 170 MB |
+| DSN, before | 5 / 6 / 11 | 90.1% | 28 | 8.7 / 223 s | 114 / 216 MB |
+| **DSN, after**, with `--neck` and `--copper-to-hole` | 6 / 6 / 12 | 99.9% | 24 | 12.1 / 494 s | 114 / 196 MB |
+
+- **Bridge:** only rp2040-devboard is unfinished, with 4 of 135 connections open (119 before). The best other router leaves 9 open there.
+- **DSN:** si-test-board has 19 solder-mask errors, pic-programmer 2 at copper text, pmod-i3c-sensor 3, and rp2040-devboard 3 open. DSN files carry neither mask openings nor copper text. The cause on pmod-i3c-sensor is not confirmed.
+- **Vias**, on boards both connected fully: KiCadRoutingTools uses 1.87×, trouting 1.57×, TraceMaker 1.42×, Freerouting 1.46× and fastroute 1.38× as many as SwiftRoute through the bridge.
+- **Electrical score** without a spec: 70 of 440 checks over their limit, as before.
+
+### Boards it had never routed
+
+Nine more public boards of 204 to 313 connections, and six new random ones. "First new version" had the fixes above but nothing learned from these boards. "Now" also has what they taught, so for that column they no longer count as unseen.
+
+| Board (connections) | Before | First new version | Now | KiCadRoutingTools | trouting |
+|---|---|---|---|---|---|
+| trellis-core (204) | clean | clean | clean | clean | clean |
+| cvbs-mipi-bridge (207) | 1 open | clean | 1 open, time limit | clean | clean |
+| argos-demo (230) | 2 open, 16 err | 16 err | clean | clean | clean |
+| seven (230) | 17 open, 3 err | 2 err | clean | out of memory | time limit |
+| rp2350-pico2-bb48 (240) | not readable | not readable | 16 open, time limit | time limit | time limit |
+| gmsl-serializer (252) | 15 open | clean | clean | clean | clean |
+| ftdi-jtag-programmer (260) | 23 open | clean | clean | clean | time limit |
+| bitaxe-ultra (289) | 106 open, 3 err | nothing written | clean | out of memory | time limit |
+| xerxes (313) | 49 err | 49 err | clean | out of memory | time limit |
+| **Clean, of 9** | 1 | **4** | 7 | 5 | 4 |
+| Six random boards | 6 clean | 6 clean | 6 clean | not run | not run |
+
+- **The fair comparison on unseen boards is 4 against 5 and 4**, not 7.
+- **The cap was hard on the other two.** KiCadRoutingTools and trouting were not run again with 4 GB here, as they were in the first comparison where the cap mattered. With more memory or time they may finish more.
+- **"Now" is two builds.** bitaxe-ultra was run with the last commit, the others with the build just before it. That build wrote nothing for bitaxe-ultra within the limit, because it saved only at the end. argos-demo and cvbs-mipi-bridge were run with both and came out the same.
+- **What these boards taught:** clearances set on a footprint, rule areas inside footprints, net names containing `#`, the copper-to-hole rule, a time budget for the last polish, and saving the routes before it.
+
+### Larger boards, 900 s
+
+| Board (connections) | Before | Now |
+|---|---|---|
+| cm4-lvds-adapter (377) | 15 err | 3 to 5 err, 117 to 139 s |
+| cm5io (431) | not readable | out of memory at 1.5 GB |
+| scalenode-cm4 (446) | clean | clean, 107 to 111 s, 515 MB |
+| rk3328-som-evb (462) | not readable | clean, 180 to 247 s, 269 MB |
+
+Ranges are over the last two builds. cm5io was not readable until the last one.
+
+### BLDC controller v3
+
+Five seeds that each left one connection open now finish by themselves through the second run: 112 of 112 with 162 to 168 vias and no DRC errors, 5 of 5.
+
+### Still open
+
+1. **rp2040-devboard** (4 open) and **rp2350-pico2-bb48** (16 open): fine-pitch chips with almost no room around them.
+2. **cvbs-mipi-bridge**: 1 open at 300 s. An earlier build finished it in 180 s on another grid, so this is partly luck.
+3. **cm4-lvds-adapter**: solder-mask errors at one pad whose mask opening is smaller than its copper.
+4. **cm5io**: memory grows with the number of net classes, seven here, times the size of the board.
+5. **DSN** can't carry copper text or mask openings. Use the KiCad bridge when the board is in KiCad.
