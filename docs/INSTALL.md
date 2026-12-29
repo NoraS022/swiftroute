@@ -17,7 +17,7 @@ Developed with KiCad 10.0.9, Rust 1.100 and Python 3.14. Other versions are unte
 ## Build
 
 ```bash
-git clone <this repository> swiftroute && cd swiftroute
+git clone https://github.com/NoraS022/swiftroute.git && cd swiftroute
 export PATH="$PWD/bin:$PATH"                         # put this in your shell's profile to keep it
 swiftroute --version                               # the first run builds it, in under a minute
 ```
