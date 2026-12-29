@@ -1,7 +1,7 @@
 //! The board as the router sees it, read from a `.wb` file that `bridge/kicad_bridge.py export`
 //! writes. See docs/FORMATS.md. All lengths are nanometres from the area's corner.
 
-use crate::text::{is, lines, nat, read, string, Line};
+use crate::text::{header, is, lines, nat, read, string, Line};
 use swiftroute_check::{Area, Item, DRILL, VIA};
 
 pub const ANY: u8 = 0;
@@ -270,8 +270,8 @@ fn aside(bytes: &[u8], word: &[u8]) -> u64 {
 pub fn load(path: &str) -> Result<Board, String> {
     let bytes = read(path)?;
     let all = lines(&bytes);
-    if all.is_empty() || !is(&all[0].words[0], "wend-board") {
-        return Err(format!("`{}` is not a SwiftRoute board (first line must be `wend-board 1`)", path));
+    if all.is_empty() || !header(&all[0].words[0], "board") {
+        return Err(format!("`{}` is not a SwiftRoute board (first line must be `swiftroute-board 1`)", path));
     }
     let mut b = Board {
         path: String::from(path),

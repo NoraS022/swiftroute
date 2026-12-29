@@ -330,7 +330,7 @@ BLDC v3 from its DSN file with `--edge 0.4 --route-planes --plane-only In1.Cu`, 
 | With the extra file | 1, 2, 3 | 101, 101, 102 of 103 | 160, 158, 163 | 9, 8, 9 | **6.1, 6.7, 7.8 ×** |
 
 - **What it buys:** the current-sense nets I_A, I_B and I_C pick up about a third of the noise. The drop on +3V3 and the unequal lengths of the USB pair no longer go over.
-- **What it costs:** one net more stays open, on average, since quiet and wide nets take room. Close those at the desk ([AGENTS.md](AGENTS.md)).
+- **What it costs:** one net more stays open, on average, since quiet and wide nets take room. Close those at the desk ([DESK.md](DESK.md)).
 - **What it doesn't solve:** the sense nets are still over their limit. They have to pass the bridge's switching loops, which is a matter of placement.
 - **Same input, same instructions:** from the same board and spec, the DSN reader and the KiCad bridge give every net the same wanted widths, layer prices and starting width.
 - **Checked in KiCad (seed 2 with the file):** all 2,835 pieces arrived exactly; 0 of 11,089 copper pairs too close, no holes too close, nothing beyond the edge rule or in a keepout. KiCad's full DRC was not run.

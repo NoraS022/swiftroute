@@ -20,6 +20,8 @@ import sys
 
 import pcbnew
 
+import kicad
+
 
 def main():
     src, out = sys.argv[1], sys.argv[2]
@@ -57,7 +59,7 @@ def main():
             length += t.GetLength()
 
     rpt = os.path.splitext(out)[0] + "_drc.json"
-    subprocess.run(["kicad-cli", "pcb", "drc", "--format", "json", "--severity-all", "-o", rpt, work],
+    subprocess.run([kicad.cli(), "pcb", "drc", "--format", "json", "--severity-all", "-o", rpt, work],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     d = json.load(open(rpt))
     errors = collections.Counter()

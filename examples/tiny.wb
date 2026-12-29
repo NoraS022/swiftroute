@@ -1,4 +1,4 @@
-wend-board 1
+swiftroute-board 1
 # A 10 × 8 mm two-layer board: a differential pair, a three-pin net, a power net with a wide
 # track, a keepout with no vias in the middle, and a mounting hole. Small enough to route in a
 # moment; used as a quick test.

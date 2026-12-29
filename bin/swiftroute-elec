@@ -1,0 +1,6 @@
+#!/bin/sh
+# The electrical scores (tools/elec.py). Needs NumPy; KiCad's module only for a .kicad_pcb.
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+. "$root/tools/python.sh"
+python=$(kicad_python) || python=python3
+exec "$python" "$root/tools/elec.py" "$@"

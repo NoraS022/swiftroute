@@ -38,7 +38,7 @@ swiftroute route board.dsn --extra board.extra.json --out r --pause never
 ```
 swiftroute import board.dsn board.wb                      # also writes board.wb.map, for the way back
 swiftroute route board.wb --out r --pause never
-swiftroute look board.wb r/routes.wr                      # AGENTS.md
+swiftroute look board.wb r/routes.wr                      # DESK.md
 swiftroute edit board.wb r/routes.wr edits.txt
 swiftroute ses board.wb r/routes.wr done.ses              # after edits: make the session again
 ```

@@ -1,5 +1,5 @@
 //! Hints: what an agent (or a person) tells the router between runs. One per line; see
-//! docs/FORMATS.md and skill/SKILL.md. Cells are `i,j,l` (column, row, layer index or name).
+//! docs/FORMATS.md and docs/PAUSE.md. Cells are `i,j,l` (column, row, layer index or name).
 //!
 //!   lock NET P P ...             draw a wire by hand through corner points P; it is checked,
 //!                                then never ripped up. P is a cell `i,j,L` or `@x,y,L` in KiCad

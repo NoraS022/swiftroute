@@ -7,7 +7,7 @@ swiftroute extra board.dsn                                        # 1. writes bo
 $EDITOR board.extra.json                                          # 2. fill in what you know
 swiftroute import board.dsn --extra board.extra.json              # 3. read back what it understood
 swiftroute route board.dsn --extra board.extra.json --out r --pause never
-python3 tools/elec.py r/board.wb board.extra.json --routes r/routes.wr      # 4. score the result (needs numpy)
+swiftroute-elec r/board.wb board.extra.json --routes r/routes.wr      # 4. score the result (needs numpy)
 ```
 
 - **`null` means "not known yet"** and changes nothing. A half-filled form is fine, and step 3 counts what is still null.
@@ -96,7 +96,7 @@ A net can hold keys from several of these groups. A net's name can also be a pat
 ## Reading back what it understood
 
 ```
-$ swiftroute import examples/tiny.dsn /tmp/tiny.wb --extra examples/tiny.extra.json
+$ swiftroute import examples/tiny.dsn work/tiny.wb --extra examples/tiny.extra.json
 ...
 examples/tiny.extra.json: 1 nets with a current, 1 noisy, 1 sensitive; 0 pairs, 1 groups of equal length
   VCC: wants 0.664 mm on Top Layer, 2.740 mm on Ground, 2 vias side by side
@@ -104,7 +104,7 @@ examples/tiny.extra.json: 1 nets with a current, 1 noisy, 1 sensitive; 0 pairs, 
 
 **Check each width against your own feeling.** 5.000 mm is the most it asks for, so a signal that wants 5 mm has a wrong current or a `drop_mv` that is far too small. A net that wants more than its parts have room for belongs in a pour. The router starts such tracks as wide as the smallest pad allows and widens them afterwards where there is room.
 
-After routing, `tools/elec.py` lists what is over its limit, worst first. [GUIDE.md](GUIDE.md#5-judge-it-electrically) says what helps with each, and [ELECTRICAL.md](ELECTRICAL.md) how the figures are worked out and what they are not.
+After routing, `swiftroute-elec` lists what is over its limit, worst first. [GUIDE.md](GUIDE.md#5-judge-it-electrically) says what helps with each, and [ELECTRICAL.md](ELECTRICAL.md) how the figures are worked out and what they are not.
 
 ## For an agent filling it in
 
@@ -115,4 +115,4 @@ After routing, `tools/elec.py` lists what is over its limit, worst first. [GUIDE
 
 ## With KiCad
 
-`kicad_bridge.py export --elec` and `tools/elec.py` read the same file. From KiCad's own board the bridge already knows the holes, the rules, the layer stack and the pours, so it uses only `ground`, `heat_k` and the electrical keys in `nets`. It ignores `board`, `pairs`, `match` and the keys of section 5; it has options for those ([COMMANDS.md](COMMANDS.md#the-bridge-bridgekicad_bridgepy)).
+`swiftroute-kicad export --elec` and `swiftroute-elec` read the same file. From KiCad's own board the bridge already knows the holes, the rules, the layer stack and the pours, so it uses only `ground`, `heat_k` and the electrical keys in `nets`. It ignores `board`, `pairs`, `match` and the keys of section 5; it has options for those ([COMMANDS.md](COMMANDS.md#the-bridge-bridgekicad_bridgepy)).

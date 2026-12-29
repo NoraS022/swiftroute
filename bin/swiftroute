@@ -1,0 +1,12 @@
+#!/bin/sh
+# Runs SwiftRoute from wherever this folder is. The first run builds it (Rust 1.85 or later, under a minute).
+# SWIFTROUTE_BIN names a program to use instead.
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+prog=${SWIFTROUTE_BIN:-$root/target/release/swiftroute}
+if [ ! -x "$prog" ]; then
+    if [ -n "$SWIFTROUTE_BIN" ]; then echo "swiftroute: SWIFTROUTE_BIN is '$SWIFTROUTE_BIN', which can't be run" >&2; exit 1; fi
+    if ! command -v cargo >/dev/null; then echo "swiftroute: not built yet, and there is no cargo. Install Rust (https://rustup.rs), then run this again" >&2; exit 1; fi
+    echo "swiftroute: first run, building it in $root" >&2
+    cargo build --release --quiet --manifest-path "$root/Cargo.toml" --target-dir "$root/target" >&2 || exit 1
+fi
+exec "$prog" "$@"

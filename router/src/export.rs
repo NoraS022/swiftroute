@@ -1,6 +1,6 @@
 //! Routes for KiCad, in its coordinates (nm): `bridge/kicad_bridge.py import` reads this.
 //!
-//!   wend-routes 1
+//!   swiftroute-routes 1
 //!   seg NET_ID LAYER X1 Y1 X2 Y2 WIDTH
 //!   via NET_ID X Y DIAMETER DRILL
 //!
@@ -19,7 +19,7 @@ impl Router {
     }
 
     pub fn export(&self) -> String {
-        let mut s = String::from("wend-routes 1\n");
+        let mut s = String::from("swiftroute-routes 1\n");
         let mut n = 1;
         while n < self.nets.len() {
             if self.nets[n].status != ROUTED && self.nets[n].locked.is_empty() {

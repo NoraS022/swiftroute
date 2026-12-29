@@ -24,6 +24,19 @@ mod text;
 mod tune;
 mod verify;
 
+/// The manual, inside the program: it always matches the version that prints it.
+const DOCS: [(&str, &str, &str); 9] = [
+    ("guide", "the best result on a real board, step by step", include_str!("../../docs/GUIDE.md")),
+    ("desk", "look at a routed board and edit it: pictures and bulk edits", include_str!("../../docs/DESK.md")),
+    ("pause", "steer the router with hints when it stops and asks; candidates", include_str!("../../docs/PAUSE.md")),
+    ("commands", "every command, option and exit status", include_str!("../../docs/COMMANDS.md")),
+    ("dsn", "boards from other PCB programs", include_str!("../../docs/DSN.md")),
+    ("extra", "currents, noise, holes and layer stack: how to fill in the form", include_str!("../../docs/EXTRA.md")),
+    ("electrical", "the electrical spec and scores", include_str!("../../docs/ELECTRICAL.md")),
+    ("formats", "every file format and hint", include_str!("../../docs/FORMATS.md")),
+    ("trouble", "when something goes wrong", include_str!("../../docs/TROUBLESHOOTING.md")),
+];
+
 use hints::Hints;
 use route::{Params, Router};
 use std::time::Instant;
@@ -51,11 +64,14 @@ Any PCB program that writes Specctra DSN and reads SES (docs/DSN.md):
               stack, equal lengths. Fill it in (docs/EXTRA.md) and give it back with --extra
   swiftroute ses BOARD.wb ROUTES.wr [OUT.ses]      after changing routes with `swiftroute edit`
 
+  swiftroute docs [PAGE]                 the manual: guide, desk, pause, commands, ...
+  swiftroute --version
+
 Writes into DIR (default `out`): state.ws, routes.wr, metrics.txt, report.txt, and ask.md
 when it pauses. Exit 0 done; 3 paused (read DIR/ask.md, write hints, resume); 4 done with
 nets left unrouted; 2 the checker refused; 1 error.
 
-For agents, on BOARD.wb and ROUTES.wr alone (docs/AGENTS.md):
+For agents, on BOARD.wb and ROUTES.wr alone (docs/DESK.md):
   swiftroute look BOARD.wb ROUTES.wr [--net N] [--box X0,Y0,X1,Y1] [--png F] [--list]
   swiftroute edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]]
   swiftroute verify BOARD.wb ROUTES.wr
@@ -306,6 +322,8 @@ struct Outcome {
     code: i32,
     verdict: verify::Verdict,
     report: Vec<String>,
+    /// What is left open lies on separate boards: no hint, seed or grid can join it.
+    hopeless: bool,
 }
 
 /// Adds the time since `clock` to `times` under `name`, and restarts the clock.
@@ -357,7 +375,7 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
                         problems.len(),
                         r.p.stall_limit
                     );
-                    return Outcome { code: PAUSED, verdict: r.verdict(), report };
+                    return Outcome { code: PAUSED, verdict: r.verdict(), report, hopeless: false };
                 }
                 break;
             }
@@ -471,7 +489,7 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
     }
     report.push(format!("time total {} ms", total));
     if !verdict.clean {
-        return Outcome { code: REFUSED, verdict, report };
+        return Outcome { code: REFUSED, verdict, report, hopeless: false };
     }
     let mut left = Vec::new();
     let mut n = 1;
@@ -483,18 +501,20 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
         }
         n += 1;
     }
-    if !left.is_empty() && pause != Pause::Never && !r.hints.finish {
+    // Hints can't help a net whose pads lie on separate boards.
+    let hopeless = left.iter().all(|n| r.parts[*n] == route::Parts::Boards && r.joins_all(*n));
+    if !left.is_empty() && !hopeless && pause != Pause::Never && !r.hints.finish {
         *problems = left;
         *why = String::from("some nets could not be routed; the rest is clean. Help with hints, or `finish` to accept");
-        return Outcome { code: PAUSED, verdict, report };
+        return Outcome { code: PAUSED, verdict, report, hopeless };
     }
     if pause == Pause::Always && !r.hints.finish {
         *problems = left.clone();
         *why = String::from("review requested (--pause always). Resume with `finish` in the hints to accept");
-        return Outcome { code: PAUSED, verdict, report };
+        return Outcome { code: PAUSED, verdict, report, hopeless };
     }
     let code = if left.is_empty() { DONE } else { PARTIAL };
-    Outcome { code, verdict, report }
+    Outcome { code, verdict, report, hopeless }
 }
 
 fn verdict_line(r: &Router, v: &verify::Verdict) -> String {
@@ -550,6 +570,10 @@ fn write_outputs(r: &Router, out: &Outcome, dir: &str, problems: &Vec<usize>, wh
                 if out.verdict.connected[n] { "" } else { " (not all reach a via)" }));
         } else if s == route::ROUTED && !r.joins_all(n) {
             rep.push_str(&format!("net {} partial {}\n", r.b.nets[n].name, r.nets[n].why));
+        } else if s == route::ROUTED && !out.verdict.connected[n] && r.parts[n] == route::Parts::Boards {
+            rep.push_str(&format!("net {} apart: its pads lie on parts of the board that no track can join; each part is routed by itself\n", r.b.nets[n].name));
+        } else if s == route::ROUTED && !out.verdict.connected[n] && r.parts[n] == route::Parts::Pocket {
+            rep.push_str(&format!("net {} partial fixed copper or an edge boxes in some of its pads; the rest is routed\n", r.b.nets[n].name));
         } else if s == route::ROUTED && !out.verdict.connected[n] {
             rep.push_str(&format!("net {} routed but NOT connected per the checker\n", r.b.nets[n].name));
         }
@@ -599,7 +623,7 @@ fn route_again(o: &Options) -> Result<i32, String> {
         if verdict.clean {
             let mut report = report.clone();
             report.push(String::from("written before the last passes: this run was stopped, or is still going"));
-            let _ = write_outputs(r, &Outcome { code: PARTIAL, verdict, report }, &o.out, &Vec::new(), "");
+            let _ = write_outputs(r, &Outcome { code: PARTIAL, verdict, report, hopeless: false }, &o.out, &Vec::new(), "");
         }
     };
     let attempt = |pitch: Option<u64>, more: u64| -> Result<(Router, Outcome, Vec<usize>, String), String> {
@@ -615,7 +639,7 @@ fn route_again(o: &Options) -> Result<i32, String> {
         Ok((r, out, problems, why))
     };
     let mut best = attempt(None, 0)?;
-    if best.1.code == PARTIAL && o.again > 0 && !names_cells(&o.hints)? {
+    if best.1.code == PARTIAL && o.again > 0 && !best.1.hopeless && !names_cells(&o.hints)? {
         let line = |x: &(Router, Outcome, Vec<usize>, String)| {
             let s = score(&x.0, &x.1);
             format!("grid {} mm, seed {}: {} connections open, in {} nets, {} vias{}", text::mm(x.0.b.pitch as i64), x.0.p.seed, s.1, s.2, s.3, if s.0 != 0 { ", refused by the checker" } else { "" })
@@ -944,7 +968,7 @@ fn candidates(o: &Options) -> Result<i32, String> {
         let name = format!("cand-{}", k + 1);
         let dir = path(&o.out, &name);
         make_dir(&dir)?;
-        let out = Outcome { code: c.code, verdict: c.state.verdict(), report: Vec::new() };
+        let out = Outcome { code: c.code, verdict: c.state.verdict(), report: Vec::new(), hopeless: false };
         write_outputs(&c.state, &out, &dir, &Vec::new(), "")?;
         md.push_str(&format!("| {} | {} | {} | {} | {} | {} | {} |\n", name, c.label, c.unrouted, text::mm(c.length as i64), c.vias, text::mm(c.crosstalk as i64), c.verdict));
         k += 1;
@@ -999,6 +1023,10 @@ fn main_inner(args: Vec<String>) -> Result<i32, String> {
     if let Some(done) = desk::main(&args) {
         return done;
     }
+    if args.get(1).is_some_and(|a| a == "--version" || a == "-V") {
+        println!("swiftroute {}", env!("CARGO_PKG_VERSION"));
+        return Ok(DONE);
+    }
     // Import's options come out first: `--keep` means something else to `candidates`.
     let mut args = args;
     let mut from = dsn::Options::new();
@@ -1020,6 +1048,19 @@ fn main_inner(args: Vec<String>) -> Result<i32, String> {
         return Ok(DONE);
     }
     let cmd = o.words[0].clone();
+    if text::same(&cmd, "docs") {
+        let Some(name) = o.words.get(1) else {
+            for (name, about, _) in DOCS {
+                println!("swiftroute docs {:<11} {}", name, about);
+            }
+            return Ok(DONE);
+        };
+        let Some(d) = DOCS.iter().find(|d| text::same(d.0, name)) else {
+            return Err(format!("no page `{}`; `swiftroute docs` lists them", name));
+        };
+        print!("{}", d.2);
+        return Ok(DONE);
+    }
     if text::same(&cmd, "extra") {
         if !design {
             return Err(String::from("extra needs a Specctra .dsn file"));

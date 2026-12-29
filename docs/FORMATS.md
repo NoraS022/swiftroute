@@ -1,17 +1,17 @@
 # SwiftRoute file formats
 
-Every file is line-based text. Words are separated by spaces, and `#` starts a comment. The first line names the format and its version; it says `wend-…`, the project's name until 2026-12-23, so that older files and programs keep working. Lengths are integer nanometres unless a line says mm.
+Every file is line-based text. Words are separated by spaces, and `#` starts a comment. The first line names the format and its version; it says `swiftroute-…`. Files headed `wend-…`, the project's name until 2026-12-23, are read too, and the KiCad bridge still writes that so older programs can read its boards. Lengths are integer nanometres unless a line says mm.
 
 | File | Written by | Read by |
 |---|---|---|
-| `BOARD.wb` and `BOARD.wb.json` | `kicad_bridge.py export` | `swiftroute route`, `kicad_bridge.py import/spice` |
+| `BOARD.wb` and `BOARD.wb.json` | `swiftroute-kicad export` | `swiftroute route`, `swiftroute-kicad import/spice` |
 | `BOARD.dsn` | your PCB program | `swiftroute import`, `swiftroute route` |
-| `BOARD.extra.json` | `swiftroute extra`, then you | `swiftroute import`, `route`; `kicad_bridge.py export --elec`; `tools/elec.py` ([EXTRA.md](EXTRA.md)) |
+| `BOARD.extra.json` | `swiftroute extra`, then you | `swiftroute import`, `route`; `swiftroute-kicad export --elec`; `swiftroute-elec` ([EXTRA.md](EXTRA.md)) |
 | `BOARD.wb.map` | `swiftroute import` | `swiftroute ses`, `route`, `resume`: names, units, vias, placement and kept copper for the way back |
 | `OUT/routes.ses` | `swiftroute`, if the board came from a `.dsn` | your PCB program |
 | `OUT/state.ws` | `swiftroute` | `swiftroute resume`, `show`, `check`, `export`, `metrics` |
-| `OUT/routes.wr` | `swiftroute` | `kicad_bridge.py import` |
-| `OUT/metrics.txt` | `swiftroute` | people, `kicad_bridge.py spice`, `spice-eval` |
+| `OUT/routes.wr` | `swiftroute` | `swiftroute-kicad import` |
+| `OUT/metrics.txt` | `swiftroute` | people, `swiftroute-kicad spice`, `spice-eval` |
 | `OUT/report.txt` | `swiftroute` | people and agents |
 | `OUT/ask.md` | `swiftroute`, when it pauses | the agent |
 | `HINTS` | the agent | `swiftroute route/resume --hints` |
@@ -22,7 +22,7 @@ Every file is line-based text. Words are separated by spaces, and `#` starts a c
 Coordinates in the board file are local: nanometres from the corner of the board's bounding box. `origin` gives that corner in KiCad's coordinates. The bridge writes nets in this order: first the nets, then pads, then everything else.
 
 ```
-wend-board 1
+swiftroute-board 1
 origin X Y                    KiCad position of the local (0, 0)
 area X0 Y0 X1 Y1              where copper may go: the board shrunk by the edge clearance
 pitch P                       grid pitch (even)
@@ -74,7 +74,7 @@ An opening in the solder mask is written as an `item` too: of the net whose pads
 ## State: `.ws`
 
 ```
-wend-state 1
+swiftroute-state 1
 board PATH                    the .wb it routes
 grid P X Y                    pitch and centre of cell (0, 0), if the run settled on another grid
 iter N                        negotiation iterations so far
@@ -96,7 +96,7 @@ A cell is `i,j,l`: column, row and layer index. Its centre is at `grid + (i·pit
 These are in KiCad's coordinates, in nanometres:
 
 ```
-wend-routes 1
+swiftroute-routes 1
 seg NET_ID LAYER X1 Y1 X2 Y2 WIDTH
 via NET_ID X Y DIAMETER DRILL
 ```
@@ -106,7 +106,7 @@ Straight and 45° runs are merged into single segments. Each segment lies inside
 ## Metrics: `metrics.txt`
 
 ```
-wend-metrics 1
+swiftroute-metrics 1
 pitch P
 layer K NAME
 net ID NAME class C len NM vias N width W L0:NM L1:NM ... status S
@@ -116,7 +116,7 @@ group NAME target NM min NM max NM ok|out-of-tolerance   length-matching result 
 total length NM vias N routed R of T
 ```
 
-`kicad_bridge.py spice` reads these to estimate each net's R, L and C, and the coupling between neighbours.
+`swiftroute-kicad spice` reads these to estimate each net's R, L and C, and the coupling between neighbours.
 
 ## Hints
 

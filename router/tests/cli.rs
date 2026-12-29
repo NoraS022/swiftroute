@@ -69,7 +69,7 @@ fn a_pair_runs_side_by_side() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pair");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut b = String::from("wend-board 1\narea 0 0 30000000 16000000\npitch 100000\ngrid 0 0\nhole_clearance 250000\nlayer F.Cu h\nlayer B.Cu v\n\
+    let mut b = String::from("swiftroute-board 1\narea 0 0 30000000 16000000\npitch 100000\ngrid 0 0\nhole_clearance 250000\nlayer F.Cu h\nlayer B.Cu v\n\
         class Default width 200000 clearance 150000 via 600000 300000 gap 200000 priority 0\n\
         net 1 D+ Default\nnet 2 D- Default\nnet 3 A Default\nnet 4 B Default\npair D+ D-\n");
     // Net, x, y: the pair's pads change places at the far end.
@@ -89,4 +89,65 @@ fn a_pair_runs_side_by_side() {
     assert!(after(&r, "pair D+ / D-: ") >= 80, "{r}");
     assert!(after(&r, "pair D+ D- skew ") <= 250_000, "{r}");
     assert!(!run("off", &["--set", "pair=0"]).contains("side by side"));
+}
+
+/// Files that say `wend-`, the project's first name, still work.
+#[test]
+fn reads_files_with_the_old_name() {
+    let dir = routed("old");
+    for f in ["tiny.wb", "r/routes.wr", "r/state.ws"] {
+        let s = std::fs::read_to_string(dir.join(f)).unwrap();
+        assert!(s.contains("swiftroute-"), "{}", f);
+        std::fs::write(dir.join(f), s.replace("swiftroute-", "wend-")).unwrap();
+    }
+    assert_eq!(swiftroute(&dir, &["verify", "tiny.wb", "r/routes.wr"]).status.code(), Some(0));
+    assert_eq!(swiftroute(&dir, &["check", "r/state.ws"]).status.code(), Some(0));
+}
+
+/// What `ask.md` tells an agent to run is a command that exists.
+#[test]
+fn a_pause_names_a_command_that_works() {
+    let dir = routed("ask");
+    let o = swiftroute(&dir, &["route", "tiny.wb", "--out", "p", "--pause", "always"]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    let ask = std::fs::read_to_string(dir.join("p/ask.md")).unwrap();
+    let line = ask.lines().find(|l| l.contains(" resume ")).unwrap();
+    std::fs::write(dir.join("h.txt"), "finish\n").unwrap();
+    let args: Vec<&str> = line.split_whitespace().skip(1).map(|w| if w == "HINTS" { "h.txt" } else { w }).collect();
+    assert!(line.starts_with("swiftroute "), "{}", line);
+    assert_eq!(swiftroute(&dir, &args).status.code(), Some(0));
+}
+
+#[test]
+fn prints_its_version_and_its_manual() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    assert!(text(&swiftroute(dir, &["--version"])).starts_with("swiftroute 0."));
+    let list = text(&swiftroute(dir, &["docs"]));
+    for l in list.lines() {
+        let page = l.split_whitespace().nth(2).unwrap();
+        assert!(text(&swiftroute(dir, &["docs", page])).starts_with("# "), "{}", page);
+    }
+    assert_eq!(swiftroute(dir, &["docs", "nothing"]).status.code(), Some(1));
+}
+
+/// Two boards in one file: each half of a net is routed, the link that can't exist is reported open, and
+/// no time goes into trying it on other seeds and grids.
+#[test]
+fn a_net_on_two_boards_is_routed_on_each() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("halves");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut b = String::from("swiftroute-board 1\narea 0 0 30000000 10000000\npitch 100000\ngrid 0 0\nhole_clearance 250000\nlayer F.Cu h\nlayer B.Cu v\n\
+        class Default width 200000 clearance 150000 via 600000 300000 gap 200000 priority 0\nnet 1 GND Default\nnet 2 A Default\n");
+    for (net, x, y) in [(1, 2, 2), (1, 10, 8), (1, 6, 5), (1, 20, 2), (1, 28, 8), (1, 24, 5), (2, 4, 8), (2, 11, 2)] {
+        b += &format!("pad {net} 1 {}000000 {}000000 300000 200000 0 150000\n", x, y);
+    }
+    b += "keepout 3 15000000 5000000 1000000 5000000 novia\n";
+    std::fs::write(dir.join("b.wb"), &b).unwrap();
+    let o = swiftroute(&dir, &["route", "b.wb", "--out", "r"]);
+    assert_eq!(o.status.code(), Some(4), "{}", text(&o));
+    let r = std::fs::read_to_string(dir.join("r/report.txt")).unwrap();
+    assert!(r.contains("connected 1 of 2") && r.contains("net GND apart") && !r.contains("seed 2"), "{r}");
+    let look = text(&swiftroute(&dir, &["look", "b.wb", "r/routes.wr"]));
+    assert_eq!(look.matches(" -> ").count(), 1, "{look}");
 }

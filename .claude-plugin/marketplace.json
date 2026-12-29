@@ -1,0 +1,8 @@
+{
+  "name": "swiftroute",
+  "description": "SwiftRoute, a PCB router for agents",
+  "owner": { "name": "nora" },
+  "plugins": [
+    { "name": "swiftroute", "source": "./", "description": "Route PCBs from KiCad or Specctra DSN, and finish them with an agent" }
+  ]
+}

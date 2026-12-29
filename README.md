@@ -2,7 +2,7 @@
 
 SwiftRoute is a small, independent PCB router with no UI. You keep designing in your PCB program. SwiftRoute does the routing, and an LLM agent can step in where rules alone fall short.
 
-- **Text in, text out.** SwiftRoute reads a board from KiCad, or from any program that writes Specctra DSN, and writes routes, metrics and a resumable state. When it gets stuck, it writes `ask.md` and exits. An agent reads that file, answers with hints (draw a wire, route through a point, avoid a box, change the order) and resumes. `skill/SKILL.md` teaches the loop.
+- **Text in, text out.** SwiftRoute reads a board from KiCad, or from any program that writes Specctra DSN, and writes routes, metrics and a resumable state. When it gets stuck, it writes `ask.md` and exits. An agent reads that file, answers with hints (draw a wire, route through a point, avoid a box, change the order) and resumes. `swiftroute docs pause` teaches the loop.
 - **Judged by a separate checker.** `check/` is 200 lines of exact integer arithmetic that decide clearance and connectivity. The router can be clever or wrong: only routing the checker accepts is reported clean, and hand-drawn wires and hints get no special treatment.
 - **A few candidates, not a tree of them.** `swiftroute candidates` routes variants and keeps at most `--keep` of them. A kept variant can't be worse on every score than another, and the variants must differ from each other. The bridge can estimate RLC and coupling for each and rank them with ngspice.
 
@@ -16,7 +16,8 @@ SwiftRoute is a small, independent PCB router with no UI. You keep designing in 
 | [docs/DSN.md](docs/DSN.md) | boards from other PCB programs, through Specctra DSN and SES |
 | [docs/EXTRA.md](docs/EXTRA.md) | what a DSN file can't say (currents, noise, holes, layer stack), and how to fill it in |
 | [docs/ELECTRICAL.md](docs/ELECTRICAL.md) | currents, noise and heat: the spec, the measurements, the method |
-| [docs/AGENTS.md](docs/AGENTS.md) | look at a board and edit it without KiCad: pictures and bulk edits |
+| [docs/DESK.md](docs/DESK.md) | look at a board and edit it without KiCad: pictures and bulk edits |
+| [docs/PAUSE.md](docs/PAUSE.md) | steer the router with hints when it stops and asks |
 | [docs/COMMANDS.md](docs/COMMANDS.md) | every command, option and exit status |
 | [docs/FORMATS.md](docs/FORMATS.md) | every file format and hint |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | when something goes wrong |
@@ -29,7 +30,8 @@ check/     the checker, and its specification as tests
 router/      the router and the agent's desk
 tools/     electrical scores, benchmarks, random boards
 examples/  a tiny board (also as DSN), and electrical specs of two real ones
-skill/     teaches an agent the whole loop (Claude Code)
+bin/       the commands: swiftroute, swiftroute-kicad, swiftroute-elec
+skills/    teaches an agent the whole loop; the folder is also a Claude Code plugin
 ```
 
 ## The ways in and out
@@ -39,17 +41,16 @@ skill/     teaches an agent the whole loop (Claude Code)
 ## Quick start
 
 ```bash
-cargo build --release && export PATH="$PWD/target/release:$PATH"                # Rust 1.85 or later, no other libraries
-swiftroute route examples/tiny.wb --out /tmp/tiny                                      # does it work?
+export PATH="$PWD/bin:$PATH"                                     # the first run builds it: Rust 1.85 or later, no other libraries
+swiftroute route examples/tiny.wb --out work/tiny                # does it work?
 
-B="python3 $PWD/bridge/kicad_bridge.py"
-mkdir work && cp my.kicad_pcb work/board.kicad_pcb && cp my.kicad_pro work/board.kicad_pro
+mkdir -p work && cp my.kicad_pcb work/board.kicad_pcb && cp my.kicad_pro work/board.kicad_pro
 cd work
-$B export board.kicad_pcb board.wb
+swiftroute-kicad export board.kicad_pcb board.wb
 swiftroute route board.wb --out r --pause never                                        # exit 4: a few nets left
 swiftroute look board.wb r/routes.wr                                                   # which ones?
-$B import board.kicad_pcb r/routes.wr routed.kicad_pcb --map board.wb.json
-cp board.kicad_pro routed.kicad_pro && $B drc routed.kicad_pcb
+swiftroute-kicad import board.kicad_pcb r/routes.wr routed.kicad_pcb --map board.wb.json
+cp board.kicad_pro routed.kicad_pro && swiftroute-kicad drc routed.kicad_pcb
 ```
 
 With another PCB program, or without KiCad's Python: `swiftroute route board.dsn --out r`, then import `r/routes.ses` ([docs/DSN.md](docs/DSN.md)). `swiftroute extra board.dsn` writes a form for what such a file can't say.
@@ -64,7 +65,7 @@ An experiment that works, by one author, not yet used for a board that was made.
 |---|---|---|---|---|
 | BLDC controller v3 (4 layers, 190 parts), 3 of 4 seeds | 112 of 112 | 159 to 165 | 36 to 64 s | 0 |
 | Agent Bud Rev 0.2 (6 layers, 0.09 mm rules) | 126 of 131 | 652 | 10 min | 28, all starved thermals |
-| Agent Bud, finished by an agent at the desk (`docs/AGENTS.md`) | **131 of 131** | 579 | | 27, all starved thermals |
+| Agent Bud, finished by an agent at the desk (`docs/DESK.md`) | **131 of 131** | 579 | | 27, all starved thermals |
 | BLDC, seed 4, finished at the desk | **112 of 112** | 155 | | 0 |
 | 12 random boards with electrical specs | all | | 5 to 38 s | 0 |
 
@@ -80,7 +81,7 @@ On the 80 BLDC nets that Freerouting 2.4.1 also finished, SwiftRoute used 86 via
 ## License
 
 - **SwiftRoute** is free to use, change and share, commercially too, under the [SwiftRoute Small Company License](LICENSE). The exception is use for the benefit of a company with 20 or more people, or 2,000,000 USD or more in yearly revenue: that needs a separate license, so ask first. This makes SwiftRoute source-available, not open source.
-- **The files that work with KiCad's Python module** are under the [GPL, version 3 or later](LICENSE-GPL-3.0.txt), because KiCad is: `bridge/kicad_bridge.py`, `tools/elec.py`, `tools/spec.py`, `tools/elec_test.py`, `tools/judge.py` and `tools/randboard.py`. The router doesn't link to them; they exchange text files.
+- **The files that work with KiCad's Python module** are under the [GPL, version 3 or later](LICENSE-GPL-3.0.txt), because KiCad is: `bridge/kicad_bridge.py`, `tools/elec.py`, `tools/spec.py`, `tools/kicad.py`, `tools/elec_test.py`, `tools/judge.py` and `tools/randboard.py`. The router doesn't link to them; they exchange text files.
 - **To ask for a separate license:** the contact address is not set yet.
 
-What SwiftRoute builds on is in [THIRD_PARTY.md](THIRD_PARTY.md).
+`swiftroute docs` prints most of the manual, for agents that only have the program. What changed is in [CHANGELOG.md](CHANGELOG.md). What SwiftRoute builds on is in [THIRD_PARTY.md](THIRD_PARTY.md).

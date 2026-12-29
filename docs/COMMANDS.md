@@ -1,6 +1,14 @@
 # Commands
 
-`swiftroute` needs no KiCad, and reads Specctra DSN by itself. The bridge needs KiCad. Files are described in [FORMATS.md](FORMATS.md).
+The commands are in `bin/`, and find the rest of the project from there. These variables override what they find:
+
+| Variable | Names |
+|---|---|
+| `SWIFTROUTE_BIN` | the compiled router; otherwise `target/release/swiftroute`, built on first use |
+| `KICAD_PYTHON` | a Python that has KiCad's module, `pcbnew` |
+| `KICAD_CLI` | KiCad's `kicad-cli` |
+
+`swiftroute docs [PAGE]` prints the manual, and `swiftroute --version` the version. `swiftroute` needs no KiCad, and reads Specctra DSN by itself. The bridge needs KiCad. Files are described in [FORMATS.md](FORMATS.md).
 
 ## Exit status of `swiftroute`
 
@@ -11,6 +19,8 @@
 | 2 | the checker refused the routing | | not clean |
 | 3 | paused: read `ask.md` | | |
 | 4 | some nets unrouted, the rest clean | some edits refused | clean, but nets are open |
+
+A net whose pads lie on separate boards in one file is routed on each of them. It still counts as open (status 4), and `report.txt` calls it `apart`.
 
 `edit` can end with 0 while nets are open, for instance after a `del`. Use `verify` for that question.
 
@@ -74,7 +84,7 @@ swiftroute edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]] [any
 swiftroute verify BOARD.wb ROUTES.wr
 ```
 
-`edit` changes `ROUTES.wr` in place, so copy it first if you may want it back. `-` reads the edits from standard input. `--px` is the picture's longer side, 300 to 4000 (1400). The edit language is in [AGENTS.md](AGENTS.md#edit).
+`edit` changes `ROUTES.wr` in place, so copy it first if you may want it back. `-` reads the edits from standard input. `--px` is the picture's longer side, 300 to 4000 (1400). The edit language is in [DESK.md](DESK.md#edit).
 
 ## Working on a saved state
 
@@ -85,7 +95,7 @@ swiftroute export STATE.ws                routes for KiCad, to standard output
 swiftroute metrics STATE.ws               lengths, vias and neighbours, to standard output
 ```
 
-## The bridge: `bridge/kicad_bridge.py`
+## The bridge: `swiftroute-kicad`
 
 ```
 export BOARD.kicad_pcb OUT.wb [options]
@@ -121,8 +131,8 @@ spice-eval CAND_DIR... --board BOARD.kicad_pcb --map OUT.wb.json [--top N]
 
 | Tool | What it does | Needs KiCad |
 |---|---|---|
-| `tools/elec.py BOARD.wb SPEC.json --routes R.wr [--all] [--json F]` | scores a layout electrically | no |
-| `tools/elec.py ROUTED.kicad_pcb SPEC.json` | the same, from KiCad's own filled zones | yes |
+| `swiftroute-elec BOARD.wb SPEC.json --routes R.wr [--all] [--json F]` | scores a layout electrically | no |
+| `swiftroute-elec ROUTED.kicad_pcb SPEC.json` | the same, from KiCad's own filled zones | yes |
 | `tools/judge.py BOARD.kicad_pcb OUT.json` | complete nets, vias, length and DRC by type, on a copy | yes |
 | `tools/bench.py` | export, route, import and DRC of several boards | yes |
 | `tools/elecbench.py` | routes and scores boards that have a spec | yes |

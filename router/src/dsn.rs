@@ -1441,7 +1441,7 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
     }
     let least_clr = least(&|c| c.clearance);
     let (pitch, gx, gy) = choose_grid(&marks, least(&|c| c.width) + least_clr, o.pitch, edge, step);
-    let mut s = String::from("wend-board 1\n");
+    let mut s = String::from("swiftroute-board 1\n");
     let file = from.rsplit('/').next().unwrap_or(from);
     let _ = writeln!(s, "# from {}", safe(file));
     let _ = writeln!(s, "origin {} {}", ox as i64, oy as i64);
@@ -1656,7 +1656,7 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
 
     // ---- What the way back needs
     let stem = file.strip_suffix(".dsn").or_else(|| file.strip_suffix(".DSN")).unwrap_or(file);
-    let mut m = vec![w("wend-map"), Node::List(vec![w("name"), w(stem)]), Node::List(vec![w("resolution"), w(&res_unit), w(res_n)]), Node::List(vec![w("units"), w(lu), w(pu)])];
+    let mut m = vec![w("swiftroute-map"), Node::List(vec![w("name"), w(stem)]), Node::List(vec![w("resolution"), w(&res_unit), w(res_n)]), Node::List(vec![w("units"), w(lu), w(pu)])];
     if let Some(p) = pcb.get("parser") {
         m.push(p.clone());
     }
@@ -1782,7 +1782,7 @@ pub fn session(board: &str, routes: &str, to: &str) -> Result<String, String> {
         Err(_) => return Err(format!("`{}` isn't there; `swiftroute import` writes it beside the board", path)),
     };
     let m = parse(&src)?;
-    if !m.is("wend-map") {
+    if !(m.is("swiftroute-map") || m.is("wend-map")) {
         return Err(format!("`{}` is not a map that `swiftroute import` wrote", path));
     }
     let quote = m.get("parser").and_then(|p| p.get("string_quote")).and_then(|q| q.at(1)).and_then(|q| q.chars().next()).unwrap_or('"');
@@ -1827,7 +1827,7 @@ pub fn session(board: &str, routes: &str, to: &str) -> Result<String, String> {
         let f: Vec<String> = line.words.iter().map(|x| text::string(x)).collect();
         let bad = |e: String| format!("{} line {}: {}", routes, line.number, e);
         let at = |k: usize| int(f.get(k).map(|s| s.as_str())).map_err(bad);
-        if f[0] == "wend-routes" {
+        if text::header(f[0].as_bytes(), "routes") {
             continue;
         }
         let n = at(1)? as usize;

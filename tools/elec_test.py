@@ -91,14 +91,14 @@ with tempfile.TemporaryDirectory() as d:
     um = lambda *v: " ".join(str(int(x * 1e6)) for x in v)
     V = (1 << 29) | (1 << 30) | 15
     open(os.path.join(d, "b.wb"), "w").write("\n".join([
-        "wend-board 1", "origin 0 0", f"area {um(0, 0, 30, 20)}", "layer F.Cu h", "layer In1.Cu v", "layer In2.Cu h", "layer B.Cu v",
+        "swiftroute-board 1", "origin 0 0", f"area {um(0, 0, 30, 20)}", "layer F.Cu h", "layer In1.Cu v", "layer In2.Cu h", "layer B.Cu v",
         f"class D width {um(.2)} clearance {um(.1)} via {um(.6, .3)}", "net 1 V D",
         f"pad 1 1 {um(5, 10, .3, .3, 0, .1)} 1", "pin A.1", f"pad 1 1 {um(25, 10, .3, .3, 0, .1)} 2", "pin B.1",
         f"pad 1 {V} {um(10, 10, 0, 0, .3, .1)} 3", f"hole {um(10, 10, .15)}",
         f"pad 1 8 {um(15, 10, 5, 0, .1, .1)} 3", f"pad 1 {V} {um(20, 10, 0, 0, .3, .1)} 3", f"hole {um(20, 10, .15)}"]))
     seg = lambda x1, x2: f"seg 1 F.Cu {um(x1, 10, x2, 10, .2)}"
-    open(os.path.join(d, "r.wr"), "w").write("\n".join(["wend-routes 1", seg(5, 10), seg(20, 25)]))
-    open(os.path.join(d, "cut.wr"), "w").write("\n".join(["wend-routes 1", seg(5, 10)]))
+    open(os.path.join(d, "r.wr"), "w").write("\n".join(["swiftroute-routes 1", seg(5, 10), seg(20, 25)]))
+    open(os.path.join(d, "cut.wr"), "w").write("\n".join(["swiftroute-routes 1", seg(5, 10)]))
     spec = {"nets": {"V": {"current": {"avg": 1, "max": 1, "from": ["A.1"], "to": {"B.1": 1}, "drop_mv": 100}}}}
     R = E.analyse(os.path.join(d, "b.wb"), spec, os.path.join(d, "r.wr")); v = R["nets"]["V"]
     assert R["open"] == [] and v["vias"] == 2, "kept copper joins the net"

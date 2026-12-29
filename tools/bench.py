@@ -23,6 +23,8 @@ import subprocess
 import sys
 import time
 
+import kicad
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE = os.path.join(HERE, "..", "bridge", "kicad_bridge.py")
 
@@ -57,7 +59,7 @@ def parse_verdict(report):
 def drc(board, log):
     out = board.replace(".kicad_pcb", ".drc.json")
     with open(log, "a") as f:
-        subprocess.run(["kicad-cli", "pcb", "drc", "--format", "json", "--severity-all", "--units", "mm", "-o", out, board],
+        subprocess.run([kicad.cli(), "pcb", "drc", "--format", "json", "--severity-all", "--units", "mm", "-o", out, board],
                        stdout=f, stderr=subprocess.STDOUT)
     r = json.load(open(out))
     errors = [v for v in r.get("violations", []) if v.get("severity") == "error"]

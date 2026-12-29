@@ -340,7 +340,7 @@ impl Router {
             }
         }
         s.push_str("## What you can do\n\n");
-        s.push_str(&format!("Write hints to a file (one per line) and run:\n\n```\nwend resume {} --hints HINTS --out {}\n```\n\n", state_path, out_dir));
+        s.push_str(&format!("Write hints to a file (one per line) and run:\n\n```\nswiftroute resume {} --hints HINTS --out {}\n```\n\n", state_path, out_dir));
         s.push_str("Hints (NET is a name or #id; cells are i,j,layer; boxes are i0,j0 i1,j1):\n\n");
         s.push_str("- `lock NET P P ...`: draw a wire yourself through corner points. P is a cell `i,j,L` or `@x,y,L` in KiCad mm. Between corners it runs 45° first, then straight; two corners on one i,j with different layers make a via. It is checked against fixed copper, then kept.\n");
         s.push_str("- `through NET P ...`: make NET pass these points, in order; the router draws the rest.\n");

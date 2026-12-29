@@ -137,7 +137,7 @@ The agent, an LLM or a person, answers with a hint file, and `swiftroute resume`
 
 So the user sees a few real alternatives, not dozens of near-copies.
 
-`kicad_bridge.py spice-eval` then estimates each candidate's parasitics:
+`swiftroute-kicad spice-eval` then estimates each candidate's parasitics:
 - **R:** ρ·l / (w·t).
 - **L and C per length:** from Z₀ and ε_eff. Hammerstad–Jensen is used for microstrip on outer layers, a stripline formula for inner layers, with copper thickness and dielectric read from the board's stackup.
 - **Vias:** about 0.6 nH and 0.3 pF each.

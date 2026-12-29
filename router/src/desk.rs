@@ -1,5 +1,5 @@
 //! The agent's desk: look at a routed board and change it, without KiCad and without the
-//! router's maps (docs/AGENTS.md). It works on two small files, BOARD.wb and ROUTES.wr.
+//! router's maps (docs/DESK.md). It works on two small files, BOARD.wb and ROUTES.wr.
 //!
 //!   swiftroute look BOARD.wb ROUTES.wr [--net N] [--box X0,Y0 X1,Y1] [--png F] [--px N] [--list]
 //!   swiftroute edit BOARD.wb ROUTES.wr EDITS|- [--dry] [--rivals [--threads N]] [--net N --box ... --png F: a picture after]
@@ -149,10 +149,10 @@ pub fn load_routes(b: &Board, path: &str) -> Result<Desk, String> {
             if !out.iter().any(|o: &Copper| o.net == net && o.drill != 0 && (o.x1, o.y1) == (px, py)) {
                 out.push(Copper { net, layer: 0, x1: px, y1: py, x2: px, y2: py, w: num(4)? as u64, drill: num(5)? as u64 });
             }
-        } else if !is(&w[0], "wend-routes") {
+        } else if !text::header(&w[0], "routes") {
             return Err(bad());
         }
-        if net == 0 && !is(&w[0], "wend-routes") || net as usize >= b.nets.len() {
+        if net == 0 && !text::header(&w[0], "routes") || net as usize >= b.nets.len() {
             return Err(format!("{} line {}: no such net; are these this board's routes?", path, line.number));
         }
     }
@@ -161,7 +161,7 @@ pub fn load_routes(b: &Board, path: &str) -> Result<Desk, String> {
 
 impl Desk {
     pub fn save(&self, b: &Board) -> String {
-        let mut s = String::from("wend-routes 1\n");
+        let mut s = String::from("swiftroute-routes 1\n");
         for c in &self.copper {
             let (x, y) = (c.x1 as i64 + b.origin.0, c.y1 as i64 + b.origin.1);
             if c.drill != 0 {

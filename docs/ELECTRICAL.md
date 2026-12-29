@@ -25,9 +25,9 @@ A board can have every net joined, few vias and no DRC errors, and still not wor
 
 `examples/bldc/bldc.elec.json` is a real motor controller, and `examples/agentbud/` a small wearable computer, with a page on where each figure comes from. The currents of their rails and their noise limits are estimates, not measurements.
 
-## Measuring: `tools/elec.py ROUTED.kicad_pcb SPEC.json`
+## Measuring: `swiftroute-elec ROUTED.kicad_pcb SPEC.json`
 
-Or, without KiCad, `tools/elec.py BOARD.wb SPEC.json --routes ROUTES.wr`. That one draws the ground pours itself, approximately. Copper that was on the board before routing counts too; until 2026-12-23 it was left out here, and nets that relied on it were called open.
+Or, without KiCad, `swiftroute-elec BOARD.wb SPEC.json --routes ROUTES.wr`. That one draws the ground pours itself, approximately. Copper that was on the board before routing counts too; until 2026-12-23 it was left out here, and nets that relied on it were called open.
 
 | Figure | Method |
 |---|---|
@@ -46,7 +46,7 @@ A net that isn't joined fails all its checks. `stress` is the geometric mean of 
 
 ## What the router does
 
-`kicad_bridge.py export --elec SPEC.json`, or for a DSN file `swiftroute import --extra SPEC.json`, turns the spec into instructions per net (FORMATS.md):
+`swiftroute-kicad export --elec SPEC.json`, or for a DSN file `swiftroute import --extra SPEC.json`, turns the spec into instructions per net (FORMATS.md):
 
 - **Width.** The width each layer needs for the heat (at 60% of the limit) and the drop. Tracks start as wide as the net's smallest pad allows, up to 0.8 mm. After routing, `widen` grows them step by step into free room, up to 5 mm.
 - **Price by resistance.** For such a net, a cell where fixed copper leaves less than the wanted width costs more in proportion, and thin inner copper costs more. A cheap way is then a way of low resistance.

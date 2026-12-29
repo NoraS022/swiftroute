@@ -164,6 +164,10 @@ pub struct Router {
     epoch: u32,
     pub nets: Vec<NetRoute>,
     pub access: Vec<Access>,
+    /// Per net: whether fixed copper or the board's edge keeps some of its pads apart (`find_parts`).
+    pub parts: Vec<Parts>,
+    /// Per terminal of a net in parts: which part it is in, from 1; 0 if nothing leads to it.
+    part: Vec<u32>,
     /// How many pads the net being routed has tried to grow from.
     roots_tried: usize,
     /// Cells that the searches have looked at so far: work, counted so that it is the same on every machine.
@@ -193,6 +197,18 @@ pub struct Router {
     target: Vec<u32>,
     search_epoch: u32,
     heap: Queue,
+}
+
+/// What `find_parts` knows about a net.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Parts {
+    Unknown,
+    /// A track could join all its pads, if no other net were there.
+    One,
+    /// It can't: each part gets a tree of its own. Some part is only a boxed-in pad, which another grid may free.
+    Pocket,
+    /// The same, and each part is a good piece of the board, as with two boards in one file: no grid helps.
+    Boards,
 }
 
 const NONE: u32 = u32::MAX;
@@ -402,6 +418,7 @@ impl Router {
         let cells = g.cells();
         let plane = g.plane();
         let b_classes = b.classes.len();
+        let (net_count, term_count) = (b.nets.len(), b.terminals.len());
         let mut nets = Vec::new();
         let mut n = 0;
         while n < b.nets.len() {
@@ -447,6 +464,8 @@ impl Router {
             epoch: 0,
             nets,
             access: Vec::new(),
+            parts: vec![Parts::Unknown; net_count],
+            part: vec![0; term_count],
             roots_tried: 0,
             work: 0,
             p,
@@ -1629,10 +1648,10 @@ impl Router {
             }
         }
         if tree.is_empty() {
-            for &c in &self.access[terms[0]].cells {
-                tree.push(c);
+            done = self.roots(net);
+            for (k, _) in done.iter().enumerate().filter(|r| *r.1) {
+                tree.extend(&self.access[terms[k]].cells);
             }
-            done[0] = true;
         }
         self.mark_reached(&terms, &tree, &mut done);
         let mut waypoints = Vec::new();
@@ -1715,6 +1734,15 @@ impl Router {
                     None => break,
                 }
             }
+            if path.is_none() && !whole && self.parts[net] == Parts::Unknown && self.nets[net].locked.is_empty() {
+                self.clear_own();
+                if self.find_parts(net) {
+                    return self.route_net_inner(net);
+                }
+                for w in &wires {
+                    self.stamp_own_vias(net, w);
+                }
+            }
             let path = match path {
                 Some(p) => p,
                 None if !whole && wires.is_empty() && self.nets[net].locked.is_empty() && self.next_root(net) => {
@@ -1757,6 +1785,74 @@ impl Router {
             self.nets[net].why = format!("{} of {} pads joined; there is no way to the rest", terms.len() - lost, terms.len());
         }
         true
+    }
+
+    /// The pads that a net's trees grow from: its first one, or the first of each part.
+    fn roots(&self, net: usize) -> Vec<bool> {
+        let terms = &self.nets[net].terms;
+        let split = matches!(self.parts[net], Parts::Pocket | Parts::Boards);
+        let mut seen: Vec<u32> = Vec::new();
+        (0..terms.len()).map(|k| {
+            let part = if split { self.part[terms[k]] } else { 0 };
+            let root = if part == 0 { k == 0 && !split } else { !seen.contains(&part) };
+            seen.push(part);
+            root
+        }).collect()
+    }
+
+    /// Finds which pads of a net a track could join if no other net were there: floods from each pad over the
+    /// cells, steps and vias that fixed copper and the edge allow. True if that takes more than one flood.
+    fn find_parts(&mut self, net: usize) -> bool {
+        let n = net as u32;
+        let (nx, nl) = (self.g.nx, self.g.nl);
+        let plane = nx * self.g.ny;
+        let mut seen = vec![false; self.g.cells()];
+        let terms = self.nets[net].terms.clone();
+        let mut count = 0;
+        let mut boards = true;
+        for &t in &terms {
+            self.part[t] = 0;
+        }
+        for &t in &terms {
+            let cells = &self.access[t].cells;
+            if self.part[t] != 0 || cells.is_empty() {
+                boards = boards && !cells.is_empty();
+                continue;
+            }
+            count += 1;
+            let mut queue: Vec<u32> = cells.iter().copied().filter(|c| !std::mem::replace(&mut seen[*c as usize], true)).collect();
+            let mut size = queue.len();
+            while let Some(c) = queue.pop() {
+                let c = c as usize;
+                let (at, l) = (c % plane, c / plane);
+                let mut go = |d: usize| {
+                    if !seen[d] && self.usable(n, d) {
+                        seen[d] = true;
+                        size += 1;
+                        queue.push(d as u32);
+                    }
+                };
+                for d in (0..9).filter(|d| *d != 4) {
+                    let (di, dj) = (d as i64 % 3 - 1, d as i64 / 3 - 1);
+                    if self.step_ok(n, c, di, dj) {
+                        go((c as i64 + dj * nx as i64 + di) as usize);
+                    }
+                }
+                if self.via_ok(n, at) {
+                    for m in (0..nl).filter(|m| *m != l) {
+                        go(m * plane + at);
+                    }
+                }
+            }
+            boards = boards && size > self.g.cells() / 100;
+            for &u in &terms {
+                if self.part[u] == 0 && self.access[u].cells.iter().any(|c| seen[*c as usize]) {
+                    self.part[u] = count;
+                }
+            }
+        }
+        self.parts[net] = if count < 2 { Parts::One } else if boards { Parts::Boards } else { Parts::Pocket };
+        count > 1
     }
 
     /// The next wire of a net, from its tree to a pad: the nearest of `targets`, or from pad `one` back to the
@@ -2094,9 +2190,9 @@ impl Router {
                 tree.push(c);
             }
         }
-        if tree.is_empty() && !self.nets[net].terms.is_empty() {
-            for &c in &self.access[self.nets[net].terms[0]].cells {
-                tree.push(c);
+        if tree.is_empty() {
+            for (k, _) in self.roots(net).iter().enumerate().filter(|r| *r.1) {
+                tree.extend(&self.access[self.nets[net].terms[k]].cells);
             }
         }
         tree.sort_unstable();
@@ -2138,12 +2234,13 @@ impl Router {
                 cells.push(c);
             }
         }
-        let rooted = cells.is_empty();
-        if rooted && !self.nets[net].terms.is_empty() {
+        let mut roots = vec![false; self.nets[net].terms.len()];
+        if cells.is_empty() {
             // The root pad's cells are part of the tree: a pad sharing a cell with it is joined
             // with no wire, as `route_net_inner` counts it.
-            for &c in &self.access[self.nets[net].terms[0]].cells {
-                cells.push(c);
+            roots = self.roots(net);
+            for (k, _) in roots.iter().enumerate().filter(|r| *r.1) {
+                cells.extend(&self.access[self.nets[net].terms[k]].cells);
             }
         }
         let mut k = 0;
@@ -2160,7 +2257,7 @@ impl Router {
         let mut count = 0;
         let mut t = 0;
         while t < terms.len() {
-            let mut reached = rooted && t == 0;
+            let mut reached = roots[t];
             for &a in &self.access[terms[t]].cells {
                 if !reached && has(&cells, a) {
                     reached = true;
@@ -2174,7 +2271,7 @@ impl Router {
         count
     }
 
-    /// Whether the net's wires reach every one of its pads (a cut net doesn't).
+    /// Whether the net's wires reach every one of its pads (a cut net doesn't), within each part if it is in parts.
     pub fn joins_all(&self, net: usize) -> bool {
         let keep = vec![true; self.nets[net].wires.len()];
         self.pads_reached(net, &keep) == self.nets[net].terms.len()
@@ -2196,10 +2293,10 @@ impl Router {
         }
         let mut done = vec![false; terms.len()];
         if tree.is_empty() {
-            for &c in &self.access[terms[0]].cells {
-                tree.push(c);
+            done = self.roots(net);
+            for (k, _) in done.iter().enumerate().filter(|r| *r.1) {
+                tree.extend(&self.access[terms[k]].cells);
             }
-            done[0] = true;
         }
         for w in &self.nets[net].wires {
             for &c in w {

@@ -44,5 +44,5 @@ The voltages at the chip assume the regulator holds its set voltage at the induc
 So this layout is fully connected but not ready to make. Correct the currents above, then route again with the spec.
 
 ```bash
-python3 tools/elec.py BOARD.wb examples/agentbud/agentbud.elec.json --routes ROUTES.wr --all
+swiftroute-elec BOARD.wb examples/agentbud/agentbud.elec.json --routes ROUTES.wr --all
 ```

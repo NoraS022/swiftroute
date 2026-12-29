@@ -4,7 +4,7 @@
 
 | What you see | Why, and what to do |
 |---|---|
-| `No module named 'pcbnew'` | This Python isn't KiCad's. On most Linux distributions the system `python3` has the module once KiCad is installed. With Flatpak or AppImage, use the Python inside it. |
+| `no Python with KiCad's module, pcbnew` | No Python it tried is KiCad's. Set `KICAD_PYTHON` to one that is. On most Linux distributions the system `python3` has the module once KiCad is installed. With Flatpak or AppImage, use the Python inside it. |
 | Every net gets 0.2 mm tracks, or the wrong rules | The `.kicad_pro` wasn't beside the `.kicad_pcb`. Net classes are in it. Copy both, with the same name. The same goes for writing a DSN file from KiCad. |
 
 ## Routing
@@ -12,7 +12,7 @@
 | What you see | Why, and what to do |
 |---|---|
 | Exit status 3 and an `ask.md` | Not an error: it is stuck and asks. Answer with hints, or run with `--pause never`. |
-| Exit status 4, a few nets left | Normal on a dense board. Close them with `swiftroute edit` ([AGENTS.md](AGENTS.md)), not with a new run. |
+| Exit status 4, a few nets left | Normal on a dense board. Close them with `swiftroute edit` ([DESK.md](DESK.md)), not with a new run. |
 | Pins of a fine chip stay open | From DSN, give `--neck 0.127` or what your board house allows, so that a track may be narrower on its last bit. From KiCad the project's minimum track width is used; if that is as wide as the tracks, lower it or give `--neck`. |
 | The same nets fail with every seed | Usually placement. Look at them with `swiftroute look --net`, then move a part or swap two pins. |
 | Many nets fail on a 4-layer board with two planes | There may be too few layers for signals. See the table of planes in [GUIDE.md](GUIDE.md#1-tell-it-what-the-board-needs). |

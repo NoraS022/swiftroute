@@ -1,7 +1,7 @@
 //! The state file (`.ws`): everything a paused run needs to resume, in text, so that an agent can
 //! read it and so that candidates can branch from it.
 //!
-//!   wend-state 1
+//!   swiftroute-state 1
 //!   board PATH
 //!   iter N / best N / since N / param KEY VALUE
 //!   net NAME STATUS [why...]
@@ -15,7 +15,7 @@ use crate::board;
 use crate::grid::Grid;
 use crate::hints::{self, Hints};
 use crate::route::{self, Params, Router};
-use crate::text::{is, lines, nat, read, string, tuple, write};
+use crate::text::{header, is, lines, nat, read, string, tuple, write};
 
 fn cells_text(g: &Grid, cells: &Vec<u32>) -> String {
     let mut s = String::new();
@@ -28,7 +28,7 @@ fn cells_text(g: &Grid, cells: &Vec<u32>) -> String {
 
 pub fn save(r: &Router, path: &str, verdict_line: &str) -> Result<(), String> {
     let mut s = String::new();
-    s.push_str("wend-state 1\n");
+    s.push_str("swiftroute-state 1\n");
     s.push_str(&format!("board {}\n", r.b.path));
     s.push_str(&format!("grid {} {} {}\n", r.b.pitch, r.b.grid0.0, r.b.grid0.1));
     s.push_str(&format!("iter {}\nbest {}\nsince {}\n", r.iter, if r.best == usize::MAX { 0 } else { r.best }, r.since_best));
@@ -151,7 +151,7 @@ fn parse_cells(g: &Grid, words: &[Vec<u8>]) -> Result<Vec<u32>, String> {
 pub fn load(path: &str, extra: Option<&Vec<u8>>, overrides: &Vec<(String, u64)>) -> Result<Router, String> {
     let bytes = read(path)?;
     let all = lines(&bytes);
-    if all.is_empty() || !is(&all[0].words[0], "wend-state") {
+    if all.is_empty() || !header(&all[0].words[0], "state") {
         return Err(format!("`{}` is not a SwiftRoute state", path));
     }
     let mut board_path = String::new();

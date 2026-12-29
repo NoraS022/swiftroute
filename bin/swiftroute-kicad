@@ -1,0 +1,6 @@
+#!/bin/sh
+# The KiCad bridge (export, import, drc, spice, spice-eval), run with a Python that has KiCad's module, pcbnew.
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+. "$root/tools/python.sh"
+python=$(kicad_python) || { echo "swiftroute-kicad: no Python with KiCad's module, pcbnew. Install KiCad, or set KICAD_PYTHON to the Python that comes with it" >&2; exit 1; }
+exec "$python" "$root/bridge/kicad_bridge.py" "$@"

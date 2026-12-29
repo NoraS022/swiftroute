@@ -1,0 +1,7 @@
+{
+  "name": "swiftroute",
+  "description": "Route PCBs from KiCad or Specctra DSN: a small router with a separate checker, and a desk where an agent looks at the board and finishes it",
+  "version": "0.4.0",
+  "author": { "name": "nora" },
+  "keywords": ["pcb", "kicad", "autorouter", "electronics"]
+}

@@ -47,6 +47,7 @@ import sys
 import pcbnew
 
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "tools"))
+import kicad  # noqa: E402
 from spec import expand, read as read_spec  # noqa: E402
 
 NM = 1_000_000  # per mm
@@ -774,7 +775,7 @@ def export(args):
     pitch, gx, gy = choose_grid(pads, lx, ly, min(widths), min(clrs), edge_clr, args.pitch)
 
     o = Out()
-    o.add("wend-board 1")
+    o.add("wend-board 1")  # the first name; programs from before 2026-12-23 read no other. swiftroute reads both
     o.add(f"# from {os.path.basename(args.board)}; pours: {' '.join(sorted(pours)) or '-'}")
     o.add("origin", ox, oy)
     o.add("area", edge_clr, edge_clr, W - edge_clr, H - edge_clr)
@@ -1263,7 +1264,7 @@ def import_routes(args):
 
 def drc(args):
     out = args.json or os.path.splitext(args.board)[0] + ".drc.json"
-    subprocess.run(["kicad-cli", "pcb", "drc", "--format", "json", "--severity-all", "--units", "mm",
+    subprocess.run([kicad.cli(), "pcb", "drc", "--format", "json", "--severity-all", "--units", "mm",
                     "-o", out, args.board], check=False, capture_output=True)
     rep = json.load(open(out))
     kinds = {}

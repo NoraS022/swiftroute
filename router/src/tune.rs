@@ -282,7 +282,7 @@ impl Router {
     }
 
     pub fn metrics(&self) -> String {
-        let mut s = String::from("wend-metrics 1\n");
+        let mut s = String::from("swiftroute-metrics 1\n");
         s.push_str(&format!("pitch {}\n", self.g.pitch));
         let mut l = 0;
         while l < self.g.nl {

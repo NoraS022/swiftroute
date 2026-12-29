@@ -93,14 +93,13 @@ SIG now passes (103, 53.9) on the back. `rip` is needed because SIG was already 
 Place the parts and set the net classes in KiCad first. Then, always on a copy:
 
 ```bash
-B="python3 /path/to/swiftroute/bridge/kicad_bridge.py"
 mkdir work && cp BOARD.kicad_pcb work/board.kicad_pcb && cp BOARD.kicad_pro work/board.kicad_pro
 cd work
-$B export board.kicad_pcb board.wb
+swiftroute-kicad export board.kicad_pcb board.wb
 swiftroute route board.wb --out r --pause never
-$B import board.kicad_pcb r/routes.wr routed.kicad_pcb --map board.wb.json
+swiftroute-kicad import board.kicad_pcb r/routes.wr routed.kicad_pcb --map board.wb.json
 cp board.kicad_pro routed.kicad_pro
-$B drc routed.kicad_pcb
+swiftroute-kicad drc routed.kicad_pcb
 ```
 
 Open `routed.kicad_pcb` in KiCad. The `.kicad_pro` must be beside the board each time, because the net classes and rules are in it.
@@ -109,5 +108,5 @@ Open `routed.kicad_pcb` in KiCad. The `.kicad_pro` must be beside the board each
 
 - [GUIDE.md](GUIDE.md): the steps that make the biggest difference on a real board. Read it before anything over about 50 nets.
 - [ELECTRICAL.md](ELECTRICAL.md): tell the router about currents and noise. Needed for any board with power on it.
-- [AGENTS.md](AGENTS.md): the desk in full, for agents and for people.
+- [DESK.md](DESK.md): the desk in full, for agents and for people.
 - [COMMANDS.md](COMMANDS.md): every command and option.
