@@ -81,7 +81,7 @@ On the 80 BLDC nets that Freerouting 2.4.1 also finished, SwiftRoute used 86 via
 
 ## License
 
-- **SwiftRoute** is free to use, change and share, commercially too, under the [SwiftRoute Small Company License](LICENSE). The exception is use for the benefit of a company with 20 or more people, or 2,000,000 USD or more in yearly revenue: that needs a separate license, so ask first. This makes SwiftRoute source-available, not open source.
+- **SwiftRoute** is free to use, change and share, commercially too, under the [SwiftRoute Small Company License](LICENSE). The exception is use for the benefit of a company with 50 or more people, or 10,000,000 USD or more in yearly revenue: that needs a separate license, so ask first. This makes SwiftRoute source-available, not open source.
 - **The files that work with KiCad's Python module** are under the [GPL, version 3 or later](LICENSE-GPL-3.0.txt), because KiCad is: `bridge/kicad_bridge.py`, `tools/elec.py`, `tools/spec.py`, `tools/kicad.py`, `tools/elec_test.py`, `tools/judge.py` and `tools/randboard.py`. The router doesn't link to them; they exchange text files.
 - **To ask for a separate license:** the contact address is not set yet.
 
