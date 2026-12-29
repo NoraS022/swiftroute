@@ -5,6 +5,8 @@
 - Works from any folder: `bin/swiftroute`, `bin/swiftroute-kicad` and `bin/swiftroute-elec` find the project, KiCad and its Python by themselves. `KICAD_PYTHON`, `KICAD_CLI` and `SWIFTROUTE_BIN` override them.
 - The folder is a Claude Code plugin. The skill is shorter, and the manual is in the program: `swiftroute docs`.
 - `swiftroute --version`.
+- Impedance: `"ohms"` in the electrical spec sets a net's or a pair's width on each layer, and `swiftroute ohms` works widths out by itself.
+- The license's limits for a large company are 50 people and 10,000,000 USD a year; they were 20 and 2,000,000.
 - Files are headed `swiftroute-...`. Older ones, headed `wend-...`, still work.
 - Fixed: `ask.md` told agents to run `wend resume`, which no longer exists.
 - Differential pairs run side by side with even lengths; faster on large boards, with less memory.

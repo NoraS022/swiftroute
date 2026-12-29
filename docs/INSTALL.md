@@ -43,7 +43,7 @@ cargo test                                         # the checker against its spe
 The folder is a plugin, and its own marketplace. In Claude Code:
 
 ```
-/plugin marketplace add /path/to/swiftroute
+/plugin marketplace add NoraS022/swiftroute        # or the path to your own copy
 /plugin install swiftroute@swiftroute
 ```
 

@@ -26,7 +26,8 @@ mod tune;
 mod verify;
 
 /// The manual, inside the program: it always matches the version that prints it.
-const DOCS: [(&str, &str, &str); 9] = [
+const DOCS: [(&str, &str, &str); 10] = [
+    ("overview", "how it works, what it was tested on, and where everything is", include_str!("../../docs/OVERVIEW.md")),
     ("guide", "the best result on a real board, step by step", include_str!("../../docs/GUIDE.md")),
     ("desk", "look at a routed board and edit it: pictures and bulk edits", include_str!("../../docs/DESK.md")),
     ("pause", "steer the router with hints when it stops and asks; candidates", include_str!("../../docs/PAUSE.md")),
