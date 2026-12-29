@@ -39,6 +39,9 @@ pub fn save(r: &Router, path: &str, verdict_line: &str) -> Result<(), String> {
     for h in &r.hints.kept {
         s.push_str(&format!("hint {}\n", h));
     }
+    for n in (1..r.nets.len()).filter(|n| r.b.narrowed(*n)) {
+        s.push_str(&format!("narrow {}\n", r.b.nets[n].name));
+    }
     let mut n = 1;
     while n < r.nets.len() {
         let name = &r.b.nets[n].name;
@@ -183,6 +186,11 @@ pub fn load(path: &str, extra: Option<&Vec<u8>>, overrides: &Vec<(String, u64)>)
             return Err(format!("`{}`: a grid needs an even pitch", path));
         }
         (b.pitch, b.grid0) = (pitch, (x, y));
+    }
+    for line in all.iter().filter(|l| is(&l.words[0], "narrow") && l.words.len() > 1) {
+        if let Some(n) = b.net_by_name(&line.words[1]) {
+            b.narrow(n as usize);
+        }
     }
     let g = Grid::new(&b);
     let mut h = Hints::new();

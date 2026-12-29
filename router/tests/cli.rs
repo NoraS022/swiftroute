@@ -151,3 +151,37 @@ fn a_net_on_two_boards_is_routed_on_each() {
     let look = text(&swiftroute(&dir, &["look", "b.wb", "r/routes.wr"]));
     assert_eq!(look.matches(" -> ").count(), 1, "{look}");
 }
+
+/// A slot that only the board's narrowest track fits through: the net that must pass gets that width, and
+/// only that net. With the slot off the grid, it takes a finer grid as well.
+#[test]
+fn a_net_narrows_to_get_through_a_slot() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("slot");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, middle) in [("on", 5_000_000), ("off", 5_100_000)] {
+        let mut b = String::from("swiftroute-board 1\narea 0 0 30000000 10000000\npitch 200000\ngrid 0 0\nhole_clearance 250000\n#neck 150000\nlayer F.Cu h\nlayer B.Cu v\n\
+            class Default width 250000 clearance 150000 via 600000 300000 gap 200000 priority 0\nnet 1 A Default\nnet 2 B Default\n");
+        for (net, x, y) in [(1, 2, 2), (1, 28, 8), (2, 4, 8), (2, 11, 2)] {
+            b += &format!("pad {net} 1 {x}000000 {y}000000 300000 200000 0 150000\n");
+        }
+        // Two walls with 0.5 mm between them: 0.15 mm and its clearances fit, 0.25 mm not.
+        for (y, h) in [((middle - 250_000) / 2, (middle - 250_000) / 2), ((middle + 250_000 + 10_000_000) / 2, (10_000_000 - middle - 250_000) / 2)] {
+            b += &format!("keepout 3 15000000 {y} 300000 {h}\n");
+        }
+        std::fs::write(dir.join("b.wb"), &b).unwrap();
+        let o = swiftroute(&dir, &["route", "b.wb", "--out", name, "--pause", "never"]);
+        let r = std::fs::read_to_string(dir.join(name).join("report.txt")).unwrap();
+        assert_eq!(o.status.code(), Some(0), "{name} {r}");
+        assert!(r.contains("narrowed 1 nets to 0.150 mm") && r.contains("on a grid of") == (name == "off"), "{r}");
+        let copper = std::fs::read_to_string(dir.join(name).join("routes.wr")).unwrap();
+        let widths = |net: &str| -> Vec<String> { copper.lines().filter(|l| l.starts_with(&format!("seg {net} "))).map(|l| l.split(' ').next_back().unwrap().to_string()).collect() };
+        assert!(widths("1").iter().all(|w| w == "150000") && widths("2").iter().all(|w| w == "250000"), "{copper}");
+        assert_eq!(swiftroute(&dir, &["check", &format!("{name}/state.ws")]).status.code(), Some(0));
+        // Not a net whose current asks for its width.
+        std::fs::write(dir.join("amps.wb"), format!("{b}want A 250000 250000\n")).unwrap();
+        assert_ne!(swiftroute(&dir, &["route", "amps.wb", "--out", "amps", "--pause", "never"]).status.code(), Some(0));
+        assert!(!std::fs::read_to_string(dir.join("amps/report.txt")).unwrap().contains("narrowed"));
+        assert_eq!(swiftroute(&dir, &["resume", &format!("{name}/state.ws"), "--out", "again", "--pause", "never"]).status.code(), Some(0));
+    }
+}

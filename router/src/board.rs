@@ -37,6 +37,9 @@ pub struct Class {
     pub layer_cost: Vec<u32>,
 }
 
+/// Ends the name of a class made by `Board::narrow`.
+const NARROW: &str = "~narrow";
+
 #[derive(Clone)]
 pub struct Net {
     pub name: String,
@@ -65,11 +68,13 @@ pub struct Net {
 
 /// What must be connected: a pad, or an island of copper that is already joined (pads and kept
 /// tracks). Indices into `fixed`; the first is the island's main pad.
+#[derive(Clone)]
 pub struct Terminal {
     pub net: u32,
     pub items: Vec<usize>,
 }
 
+#[derive(Clone)]
 pub struct Group {
     pub name: String,
     pub target: u64,
@@ -77,6 +82,7 @@ pub struct Group {
     pub nets: Vec<u32>,
 }
 
+#[derive(Clone)]
 pub struct Board {
     pub path: String,
     /// The KiCad position of this file's (0, 0), to write routes back.
@@ -85,6 +91,8 @@ pub struct Board {
     pub pitch: u64,
     /// The position of cell (0, 0).
     pub grid0: (u64, u64),
+    /// The grid was asked for: a run may not take another.
+    pub own_grid: bool,
     pub hole_clearance: u64,
     /// The narrowest track that may lead into a fine pin; 0 if the file doesn't say. From a `#neck`
     /// line, which older programs take for a comment.
@@ -126,6 +134,13 @@ impl Board {
         self.pitch = pitch;
     }
 
+    /// Whether a grid this fine is still sensible: a board shouldn't need gigabytes for a second try.
+    pub fn fine_enough(&self, p: u64) -> bool {
+        let cells = (self.area.x1 - self.area.x0) / p.max(1) * ((self.area.y1 - self.area.y0) / p.max(1)) * self.layers.len() as u64;
+        // The router's maps take about this much a cell.
+        p >= 50_000 && cells * (40 + 36 * self.classes.len() as u64) <= 1_000_000_000
+    }
+
     /// Other pitches worth a try when nets are left open: the ones on which the tightest tracks run side
     /// by side without waste, straight (a quarter or a half of width + clearance) or slanted (√2 of that).
     pub fn other_pitches(&self) -> Vec<u64> {
@@ -136,13 +151,34 @@ impl Board {
         for p in [tight as f64 / 4.0, tight as f64 / 8f64.sqrt(), tight as f64 / 2.0] {
             // Even, and in steps that a session file can write.
             let p = (p / 200.0 - 0.001).ceil() as u64 * 200;
-            let cells = (self.area.x1 - self.area.x0) / p.max(1) * ((self.area.y1 - self.area.y0) / p.max(1)) * self.layers.len() as u64;
-            // The router's maps take about this much a cell. A board shouldn't need gigabytes for a second try.
-            if p >= 50_000 && cells * (40 + 36 * self.classes.len() as u64) <= 1_000_000_000 && out.iter().chain([&self.pitch]).all(|q| p.abs_diff(*q) * 40 > p) {
+            if self.fine_enough(p) && out.iter().chain([&self.pitch]).all(|q| p.abs_diff(*q) * 40 > p) {
                 out.push(p);
             }
         }
         out
+    }
+
+    /// Gives a net the board's narrowest track, in a class of its own kind. False if it has that already,
+    /// or if its width matters: for the current it carries, or for the impedance of a pair.
+    pub fn narrow(&mut self, net: usize) -> bool {
+        let (old, neck) = (self.nets[net].class, self.neck);
+        if neck == 0 || !self.nets[net].want.is_empty() || self.nets[net].pair != 0 || self.classes[old].width.iter().all(|w| *w <= neck) {
+            return false;
+        }
+        let name = format!("{}{}", self.classes[old].name, NARROW);
+        let k = self.classes.iter().position(|c| c.name == name).unwrap_or_else(|| {
+            let mut c = self.classes[old].clone();
+            c.name = name;
+            c.width.iter_mut().for_each(|w| *w = neck.min(*w));
+            self.classes.push(c);
+            self.classes.len() - 1
+        });
+        self.nets[net].class = k;
+        true
+    }
+
+    pub fn narrowed(&self, net: usize) -> bool {
+        self.classes[self.nets[net].class].name.ends_with(NARROW)
     }
 
     /// The board without its copper: layers, classes, nets, noise and guards.
@@ -153,6 +189,7 @@ impl Board {
             area: self.area,
             pitch: self.pitch,
             grid0: self.grid0,
+            own_grid: self.own_grid,
             hole_clearance: self.hole_clearance,
             neck: self.neck,
             copper_to_hole: self.copper_to_hole,
@@ -279,6 +316,7 @@ pub fn load(path: &str) -> Result<Board, String> {
         area: Area { x0: 0, y0: 0, x1: 0, y1: 0 },
         pitch: 0,
         grid0: (0, 0),
+        own_grid: false,
         hole_clearance: 0,
         neck: aside(&bytes, b"#neck "),
         copper_to_hole: aside(&bytes, b"#copper_to_hole "),

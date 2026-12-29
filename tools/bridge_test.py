@@ -55,6 +55,38 @@ def awkward():
     return board
 
 
+def ties():
+    """The pads of a small net tie touch. Each must keep its half of the bridge and offer its far end."""
+    board = pcbnew.BOARD()
+    fp = pcbnew.FOOTPRINT(board)
+    board.Add(fp)
+    v = lambda x, y: pcbnew.VECTOR2I(int(x * MM), int(y * MM))
+    pads = []
+    for k, x in enumerate((10.0, 10.25)):
+        net = pcbnew.NETINFO_ITEM(board, f"N{k}")
+        board.Add(net)
+        p = pcbnew.PAD(fp)
+        p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetLayerSet(pcbnew.PAD.SMDMask())
+        p.SetShape(pcbnew.F_Cu, pcbnew.PAD_SHAPE_RECTANGLE)
+        p.SetSize(pcbnew.F_Cu, v(0.25, 0.25))
+        p.SetPosition(v(x, 10))
+        p.SetNet(net)
+        fp.Add(p)
+        pads.append(p)
+    a, b = pads
+    box = lambda p: (p.GetPosition().x, p.GetPosition().y, 125_000, 125_000, 0)
+    x = 10 * MM
+    split = bridge.tie_split((x, x - 130_000, x + 250_000, x + 130_000), pads)
+    ok = split == [(x, x - 130_000, x + 125_000, x + 130_000), (x + 125_000, x - 130_000, x + 250_000, x + 130_000)]
+    ok &= bridge.tie_split((x, x - 10_000, x + 50_000, x + 10_000), pads) == [(x, x - 10_000, x + 50_000, x + 10_000)]
+    left, right = bridge.tie_end(a, box(a), pads, 225_000), bridge.tie_end(b, box(b), pads, 225_000)
+    # 0.225 mm from the other pad, and inside its own.
+    ok &= left == (x - 100_000, x, 25_000, 125_000, 0) and right == (x + 350_000, x, 25_000, 125_000, 0)
+    ok &= bridge.tie_end(a, (x, x, 0, 0, 125_000), pads, 225_000) == (x - 100_000, x, 0, 0, 25_000)
+    return ok and bridge.tie_end(a, box(a), pads, 100_000) is None
+
+
 def faults(pad, layer, rng):
     land, cover = bridge.pad_pieces(pad, layer)
     cover = cover or land
@@ -157,6 +189,9 @@ def main():
                     if wrong <= 10:
                         print(f"  {name} {p.GetParentFootprint().GetReference()}.{p.GetNumber()} turned {p.GetOrientationDegrees():g}: {bad[0]} ({len(bad)} faults)")
         print(f"{name}: {pads} pad shapes, at most {most} pieces each")
+    if not ties():
+        wrong += 1
+        print("a net tie's pads are split wrongly")
     if not corner():
         wrong += 1
         print("copper off the board's edge is moved wrongly")

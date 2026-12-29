@@ -29,8 +29,9 @@ pitch P                       grid pitch (even)
 grid X Y                      centre of cell (0, 0); the bridge sets it so most pads sit on cells
 hole_clearance C              drill to drill
 #copper_to_hole C             hole to other copper: a via with a thin ring keeps more than its clearance
-#neck W                       the narrowest track that may lead into a fine pin. Both are written as
-                              comments, so that versions from before they were added still read the file
+#neck W                       the narrowest track, for the last bit into a fine pin and for nets that can't
+                              get through at their class's width. Both are written as comments,
+                              so that versions from before they were added still read the file
 layer NAME h|v|any [plane]    copper layers, top to bottom; preferred direction; a plane takes vias only
 class NAME width W clearance C via D DRILL [gap G] [priority P] [max_vias N]
       [noisy] [quiet] [pour] [layer_width LAYER W] [layer_cost LAYER PERCENT]
@@ -77,6 +78,7 @@ An opening in the solder mask is written as an `item` too: of the net whose pads
 swiftroute-state 1
 board PATH                    the .wb it routes
 grid P X Y                    pitch and centre of cell (0, 0), if the run settled on another grid
+narrow NET                    this net runs at the board's narrowest width
 iter N                        negotiation iterations so far
 best N                        fewest clashing nets seen
 since N                       iterations since `best` improved

@@ -209,6 +209,7 @@ fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)
     let mut b = board::load(board_path)?;
     if let Some(p) = pitch {
         b.regrid(p);
+        b.own_grid = true;
     }
     let g = grid::Grid::new(&b);
     let mut h = Hints::new();
@@ -225,6 +226,10 @@ fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)
         all.push((k.clone(), *v));
     }
     apply_sets(&mut p, &all);
+    Ok(start(b, p, h))
+}
+
+fn start(b: board::Board, p: Params, h: Hints) -> Router {
     let mut r = Router::new(b, p, h);
     state::apply_wire_hints(&mut r);
     let mut n = 1;
@@ -234,7 +239,62 @@ fn fresh(board_path: &str, hints_path: &Option<String>, sets: &Vec<(String, u64)
         }
         n += 1;
     }
-    Ok(r)
+    r
+}
+
+/// Some nets can't get through at the width of their class, as between the switches of a keyboard. Those that
+/// can at the board's narrowest get that width, on a finer grid if it takes one, and the run starts over. A
+/// report line if any did.
+fn narrow(r: &mut Router, p: &Params) -> Option<String> {
+    let plain = r.b.clone();
+    let mut b = plain.clone();
+    let nets: Vec<(usize, u32)> = r.squeezed().into_iter().filter(|n| b.narrow(*n)).map(|n| (n, r.count_parts(n))).collect();
+    if nets.is_empty() {
+        return None;
+    }
+    // Hints name cells of this grid.
+    let mut pitches = if plain.own_grid || !r.hints.kept.is_empty() { Vec::new() } else { b.other_pitches() };
+    pitches.retain(|q| *q < plain.pitch);
+    pitches.sort_unstable_by(|p, q| q.cmp(p));
+    // Half the pitch comes first: it keeps the lines that the board's grid was laid on.
+    let half = plain.pitch / 2;
+    if !plain.own_grid && r.hints.kept.is_empty() && half % 2 == 0 && b.fine_enough(half) {
+        pitches.insert(0, half);
+    }
+    pitches.insert(0, plain.pitch);
+    let board = |r: &mut Router, pitch: u64, nets: &mut dyn Iterator<Item = usize>| {
+        let mut b = plain.clone();
+        nets.for_each(|n| { b.narrow(n); });
+        if pitch != b.pitch {
+            b.regrid(pitch);
+        }
+        let h = std::mem::replace(&mut r.hints, Hints::new());
+        r.shrink();
+        *r = start(b, p.clone(), h);
+    };
+    let mut best = (plain.pitch, Vec::new());
+    for pitch in pitches {
+        board(r, pitch, &mut nets.iter().map(|x| x.0));
+        let good: Vec<usize> = nets.iter().filter(|(n, parts)| r.count_parts(*n) < *parts).map(|x| x.0).collect();
+        if good.len() > best.1.len() {
+            best = (pitch, good);
+        }
+        if best.1.len() == nets.len() {
+            break;
+        }
+    }
+    let (pitch, good) = best;
+    if good.len() < nets.len() {
+        board(r, pitch, &mut good.iter().copied());
+        // Known already: no need to ask again.
+        nets.iter().for_each(|(n, _)| { r.count_parts(*n); });
+    }
+    if good.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = good.iter().map(|n| r.b.nets[*n].name.as_str()).collect();
+    let grid = if pitch == plain.pitch { String::new() } else { format!(", on a grid of {} mm", text::mm(pitch as i64)) };
+    Some(format!("narrowed {} nets to {} mm, the board's narrowest{}, since they can't get through at their class's width: {}", good.len(), text::mm(r.b.neck as i64), grid, names.join(" ")))
 }
 
 /// The keys `--set` takes, as `apply_sets` reads them.
@@ -337,7 +397,7 @@ fn lap(clock: &mut Instant, times: &mut Vec<(String, u64)>, name: &str) {
 /// PAUSED when negotiation stalls and an agent should look.
 /// `early` gets the board once it is routed, before the passes that only make it better.
 fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String, early: &dyn Fn(&Router, &Vec<String>)) -> Outcome {
-    let order = r.order();
+    let mut order = r.order();
     let budget = r.iter + r.p.max_iters;
     let mut report = Vec::new();
     let mut clock = Instant::now();
@@ -352,11 +412,26 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
         let mut snap_iter = 0;
         let mut last_bad = usize::MAX;
         let first_iter = r.iter;
+        let before = r.p.clone();
+        let mut asked = false;
         loop {
             if r.iter >= budget {
                 break;
             }
-            let bad = r.iterate(&order);
+            let mut bad = r.iterate(&order);
+            if !asked && r.b.neck > 0 && !r.squeezed().is_empty() {
+                asked = true;
+                if let Some(line) = narrow(r, &before) {
+                    report.push(line);
+                }
+                // It started over: what was learned belongs to another grid.
+                if r.iter == 0 {
+                    order = r.order();
+                    r.best = usize::MAX;
+                    (snap, snap_bad, snap_iter) = (None, usize::MAX, 0);
+                    bad = r.iterate(&order);
+                }
+            }
             last_bad = bad.len();
             if bad.len() < snap_bad && !bad.is_empty() {
                 snap_bad = bad.len();
@@ -629,6 +704,7 @@ fn route_again(o: &Options) -> Result<i32, String> {
     let attempt = |pitch: Option<u64>, more: u64| -> Result<(Router, Outcome, Vec<usize>, String), String> {
         let mut r = fresh(&o.words[1], &o.hints, &o.sets, pitch)?;
         r.p.seed += more;
+        r.b.own_grid = r.b.own_grid || o.own_pitch;
         let mut problems = Vec::new();
         let mut why = String::new();
         let out = if pitch.is_none() {

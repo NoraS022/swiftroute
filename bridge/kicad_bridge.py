@@ -430,6 +430,46 @@ def pad_pieces(pad, layer):
     return (land, cover) if land else (cover, [])
 
 
+def tie_split(rect, tie_pads):
+    """A box of a net tie's bridge, cut halfway between two pads if each end is nearer another one."""
+    x0, y0, x1, y1 = rect
+    near = lambda x, y: min(tie_pads, key=lambda p: (p.GetPosition().x - x) ** 2 + (p.GetPosition().y - y) ** 2)
+    mx, my = (x0 + x1) // 2, (y0 + y1) // 2
+    flat = near(x0, my) is not near(x1, my)
+    p, q = (near(x0, my), near(x1, my)) if flat else (near(mx, y0), near(mx, y1))
+    a, b = p.GetPosition(), q.GetPosition()
+    cut = (a.x + b.x) // 2 if flat else (a.y + b.y) // 2
+    if p.GetNetCode() == q.GetNetCode() or not (x0 < cut < x1 if flat else y0 < cut < y1):
+        return [rect]
+    return [(x0, y0, cut, y1), (cut, y0, x1, y1)] if flat else [(x0, y0, x1, cut), (x0, cut, x1, y1)]
+
+
+def tie_end(p, box, others, room):
+    """The part of a net tie's pad (x, y, hw, hh, r) where a track may start. The pads of a small tie touch, so
+    a track from the middle of one comes too close to the other: it has to start at the far end. None if the
+    middle will do. `room`: from a track's middle to copper of another net."""
+    x, y, hw, hh, r = box
+    for q in others:
+        b = q.GetBoundingBox()
+        dx = max(b.GetLeft() - x, x - b.GetRight(), 0)
+        dy = max(b.GetTop() - y, y - b.GetBottom(), 0)
+        if q.GetNetCode() == p.GetNetCode() or max(dx, dy) >= room:
+            continue
+        flat = dx >= dy
+        half = (hw if flat else hh) + r
+        # The strip's middle is `room` away from the other pad, or as far as the pad goes.
+        strip = max(min(half, 25_000), half + max(dx, dy) - room)
+        if strip >= half:
+            continue
+        away = half - strip
+        # A round end holds a disc there, and a square one a strip as wide as the pad.
+        size = (0, 0, min(strip, hw + r, hh + r)) if r else (strip, hh, 0) if flat else (hw, strip, 0)
+        if flat:
+            return (x + (away if b.GetCenter().x < x else -away), y, *size)
+        return (x, y + (away if b.GetCenter().y < y else -away), *size)
+    return None
+
+
 def polygon_rects(poly, step):
     """Rectangles (x0, y0, x1, y1) covering a SHAPE_POLY_SET, by rows of `step`."""
     bb = poly.BBox()
@@ -905,6 +945,14 @@ def export(args):
                 # The pieces of one pad are one terminal.
                 isl = lone_island
                 lone_island += 1
+            fp = p.GetParentFootprint()
+            if fp.IsNetTie() and net in ids and p.GetDrillSizeX() == 0:
+                moved = {}
+                room = max([clr] + [used[net_class[q.GetNetname()]][0].GetClearance() for q in fp.Pads() if q.GetNetname() in net_class]) + used[net_class[net]][1] // 2
+                for (land, cover), on in shapes.items():
+                    end = tie_end(p, land[0], [q for q in fp.Pads() if on & layer_bits(board, layers, q.IsOnLayer)], room) if len(land) == 1 else None
+                    moved[((end,), (*cover, land[0])) if end else (land, cover)] = on
+                shapes = moved
             for (land, cover), on in shapes.items():
                 for x, y, hw, hh, r in land:
                     if net in ids:
@@ -926,7 +974,7 @@ def export(args):
     # Copper graphics: shapes in footprints (net ties, antennas) and on the board itself. A net tie's
     # bridge touches pads of two nets; each piece of it takes the net of the pad it lies on, and the
     # rest is copper that no net may come near (net 0).
-    step_g = max(pitch // 2, 50_000)
+    step_g = 50_000
     shapes = [(fp, g) for fp in board.GetFootprints() for g in fp.GraphicalItems()]
     shapes += [(None, d) for d in board.GetDrawings()]
     for fp, g in shapes:
@@ -940,7 +988,10 @@ def export(args):
         bit = 1 << layers.index(lid)
         own = g.GetNetname() if hasattr(g, "GetNetCode") and g.GetNetCode() > 0 else ""
         tie_pads = [p for p in fp.Pads() if p.IsOnLayer(lid)] if fp is not None and fp.IsNetTie() else []
-        for (x0, y0, x1, y1) in polygon_rects(poly, step_g):
+        rects = polygon_rects(poly, step_g)
+        if tie_pads:
+            rects = [part for rect in rects for part in tie_split(rect, tie_pads)]
+        for (x0, y0, x1, y1) in rects:
             cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
             net = own
             if tie_pads:
@@ -1046,7 +1097,7 @@ def export(args):
         mapping["thermal_rings"] = rings
 
     # Kept tracks and vias.
-    step = max(pitch, 100_000)
+    step = 100_000  # not the pitch: a run may turn to a finer grid, and thick walls would close its gaps
     for t in board.GetTracks():
         net = t.GetNetname()
         if not kept(net):

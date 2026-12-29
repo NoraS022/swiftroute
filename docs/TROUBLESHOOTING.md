@@ -14,6 +14,7 @@
 | Exit status 3 and an `ask.md` | Not an error: it is stuck and asks. Answer with hints, or run with `--pause never`. |
 | Exit status 4, a few nets left | Normal on a dense board. Close them with `swiftroute edit` ([DESK.md](DESK.md)), not with a new run. |
 | Pins of a fine chip stay open | From DSN, give `--neck 0.127` or what your board house allows, so that a track may be narrower on its last bit. From KiCad the project's minimum track width is used; if that is as wide as the tracks, lower it or give `--neck`. |
+| `narrowed N nets` in the report | Fixed copper or the board's edge left them no way through at their class's width, so all of their track has the project's minimum width. If one of them carries real current, put it in the electrical spec: it then keeps its width and stays open instead. |
 | The same nets fail with every seed | Usually placement. Look at them with `swiftroute look --net`, then move a part or swap two pins. |
 | Many nets fail on a 4-layer board with two planes | There may be too few layers for signals. See the table of planes in [GUIDE.md](GUIDE.md#1-tell-it-what-the-board-needs). |
 | It takes minutes | Expected above about 100 nets. For a quick, weaker look: `--set iters=40 --set pres_growth=150 --set stall=8`. |

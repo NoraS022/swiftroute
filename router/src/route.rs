@@ -55,6 +55,7 @@ pub struct NetRoute {
     pub why: String,
 }
 
+#[derive(Clone)]
 pub struct Params {
     pub seed: u64,
     pub via_cost: u64,
@@ -1853,6 +1854,17 @@ impl Router {
         }
         self.parts[net] = if count < 2 { Parts::One } else if boards { Parts::Boards } else { Parts::Pocket };
         count > 1
+    }
+
+    /// How many parts fixed copper and the edge cut a net's pads into, looked at anew.
+    pub fn count_parts(&mut self, net: usize) -> u32 {
+        self.find_parts(net);
+        self.nets[net].terms.iter().map(|t| self.part[*t]).max().unwrap_or(0)
+    }
+
+    /// The nets in parts that might get through on a narrower track.
+    pub fn squeezed(&self) -> Vec<usize> {
+        (1..self.nets.len()).filter(|n| matches!(self.parts[*n], Parts::Pocket | Parts::Boards) && !self.b.narrowed(*n)).collect()
     }
 
     /// The next wire of a net, from its tree to a pad: the nearest of `targets`, or from pad `one` back to the
