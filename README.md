@@ -1,10 +1,20 @@
-# SwiftRoute
+![SwiftRoute: a small circuit-board router made for AI agents](docs/img/banner.png)
 
 **Your AI agent can now route your circuit boards.** You place the parts in KiCad. Your agent runs SwiftRoute, which draws the tracks, checks them, and tells the agent what is left to fix.
 
 No window to click in, nothing to subscribe to, and one small program that runs on your own computer.
 
-![SwiftRoute next to four open-source routers on 13 popular boards: 7 routed cleanly against 3 for the next best, 99% of connections made, the smallest program, the least memory and the fewest vias. Track length is where the others do better.](docs/img/table.png)
+| 13 popular boards | SwiftRoute | fastroute | Freerouting | KiCadRoutingTools | trouting |
+|:--|:-:|:-:|:-:|:-:|:-:|
+| Clean boards | **7** | 1 | 0 | 2 | 3 |
+| Connections made | **99.0%** | 91.3% | 91.2% | 12.5% | 22.6% |
+| Program size | **2.6 MB** | 4.7 MB | 165 MB | 161 MB | 147 MB |
+| Peak memory ¹ | **169 MB** | 2,304 MB | 1,486 MB | 832 MB | 1,901 MB |
+| Run time ¹ | **58 s** | 78 s | 160 s | 160 s | 863 s |
+| Vias ¹ | **135** | 199 | 238 | 455 | 398 |
+| Track length ¹ | 10.9 m | 10.6 m | 10.5 m | 10.3 m | **9.6 m** |
+
+<sub>**Bold** is best. ¹ On the two boards that all five connected in full. A run without a result counts as nothing connected. [Numbers and limits](#good-to-know).</sub>
 
 ## Get it working with your agent
 
@@ -35,7 +45,20 @@ You don't use KiCad? SwiftRoute also reads Specctra DSN, which many PCB programs
 
 Tell your agent which tracks carry power, make noise or measure something small. SwiftRoute makes power tracks wide enough, keeps noise away from the sensitive ones, and works out widths for 50 ohm and USB.
 
-![The same board routed twice. Told which track is sensitive, SwiftRoute brings its calculated noise from 132 mV down to 2.4 mV, and failed electrical checks on six test boards from 18% to 1%.](docs/img/electrical.png)
+![The same board routed twice. Not told which track is sensitive: 132 mV of noise. Told: 2.4 mV.](docs/img/noise.png)
+
+<sub>Light blue: a track that measures motor current and stands 8 mV of noise. Red: the noisy motor tracks.</sub>
+
+On six test boards, that takes failed electrical checks from 18% to **1%**. The other four routers got the board only, with nothing set by hand, and end at 19 to 27%.
+
+| What it does for you | SwiftRoute | fastroute | Freerouting | KiCadRoutingTools | trouting |
+|:--|:-:|:-:|:-:|:-:|:-:|
+| Quiet sensitive tracks | ✅ | by hand | by hand | by hand | by hand |
+| Wide power tracks | ✅ | by hand | by hand | by hand | by hand |
+| Ground path for signals | ✅ | – | – | ✅ | – |
+| Checks noise and heat | ✅ | – | – | partly | – |
+| USB and other pairs | ✅ | ✅ | – | ✅ | – |
+| Widths for 50 ohm | ✅ | ✅ | by hand | ✅ | by hand |
 
 ## Who it is for
 
@@ -53,7 +76,7 @@ This makes SwiftRoute source-available rather than open source. The files that w
 
 - **It is young.** One person makes it, and no board routed with it has been manufactured yet. Look the result over before you order.
 - **It doesn't finish every board.** Dense boards can end with a few connections open. Your agent can often close them; that is what the tool is built for.
-- **The numbers above are the developer's own.** SwiftRoute was improved on those boards while testing, and the electrical figures are calculated, not measured. [How it was tested](docs/BENCHMARK.md).
+- **The numbers above are the developer's own**, from December 2026. SwiftRoute was improved on those boards while testing; the others were not. fastroute and Freerouting read DSN files, which can't carry KiCad's hole rule, and that explains many of their errors. Program size leaves out KiCad and Python. The electrical figures are calculated, not measured. [How it was tested](docs/BENCHMARK.md).
 
 ## Read more
 
