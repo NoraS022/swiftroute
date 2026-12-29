@@ -41,20 +41,13 @@ Tell your agent which tracks carry power, make noise or measure something small.
 
 SwiftRoute is made to give **individuals and small organisations** more power: makers, students, freelancers, startups, associations and small businesses. Good board design shouldn't need a large team or an expensive program.
 
-That is why it is free for them, for paid work too, and why large companies are asked to get a license of their own.
+## License
 
-| You | Free? |
-|---|---|
-| are a person or a smaller company, working for yourself or for other small ones | **yes** |
-| are a school, an association or another nonprofit, of any size | **yes** |
-| sell your own product to a large company, or through one | **yes** |
-| have a large company make or assemble your boards | **yes** |
-| design something that a large company ordered from you | ask first |
-| work at a large company and use it there | ask first |
+SwiftRoute is free to use, change and share, for paid work too. The [license](LICENSE) covers everything except work for large companies.
 
-A *large company* has 50 or more people, or 10 million USD or more in yearly revenue, with its parent and sister companies counted in. This is a summary, and the [license](LICENSE) is what counts. It makes SwiftRoute source-available rather than open source: you can read, change and share all of it.
+A company is large if it has **50 or more people, or 10 million USD or more in yearly revenue**, counted together with its parent and sister companies. Using SwiftRoute there, or for a job that one ordered from you, takes a separate license. Selling your own product to a large company doesn't.
 
-The files that work with KiCad's Python module are under the [GPL](LICENSE-GPL-3.0.txt) instead, as KiCad is; each says so at its top. **For a separate license:** the contact address is not set yet.
+This makes SwiftRoute source-available rather than open source. The files that work with KiCad's Python module are under the [GPL](LICENSE-GPL-3.0.txt) instead, as KiCad is; each says so at its top. **For a separate license:** the contact address is not set yet.
 
 ## Good to know
 
