@@ -340,7 +340,7 @@ BLDC v3 from its DSN file with `--edge 0.4 --route-planes --plane-only In1.Cu`, 
 
 > **Corrected on the same day.** At first the DSN files of the public boards were exported without the project file, so they carried KiCad's default rules (0.2 mm tracks and clearances) in place of the board's own on eight of ten boards. Freerouting, fastroute and SwiftRoute from DSN were run again with correct files, and the figures here are the new ones. Freerouting went from 6 clean boards to 8.
 
-SwiftRoute at commit 9355828, unchanged, against nine other routers on 16 boards. These are first attempts: nothing in SwiftRoute was tuned on these results, and the faults they showed are listed below.
+SwiftRoute at commit 5536ba3, unchanged, against nine other routers on 16 boards. These are first attempts: nothing in SwiftRoute was tuned on these results, and the faults they showed are listed below.
 
 **Method**
 
@@ -478,7 +478,7 @@ Links: [KiCadRoutingTools](https://github.com/drandyhaas/KiCadRoutingTools), [tr
 
 ## After the fixes, 2026-12-24
 
-What commits 98f56c3 and dfdd08b changed, measured the same way as above: KiCad's DRC as judge, 300 s and 1.5 GB per board, one run each. The fixes are off-centre pad copper, ways out for fine pins, solder-mask openings, several KiCad rules that were not read, and a second run on another grid or seed when a few connections stay open.
+What commits b87e1f5 and d5e60c3 changed, measured the same way as above: KiCad's DRC as judge, 300 s and 1.5 GB per board, one run each. The fixes are off-centre pad copper, ways out for fine pins, solder-mask openings, several KiCad rules that were not read, and a second run on another grid or seed when a few connections stay open.
 
 ### The same 16 boards
 
@@ -544,7 +544,7 @@ Five seeds that each left one connection open now finish by themselves through t
 
 ## Pairs, speed and large boards, 2026-12-24, evening
 
-Commits 206355a to 4afbd54, judged as before. The other routers' rows are the ones measured above.
+Commits 686c26a to f648063, judged as before. The other routers' rows are the ones measured above.
 
 | 16 known boards | Clean | Connections | KiCad errors | Vias | Time, median / total | CPU time | Memory, median / highest |
 |---|---|---|---|---|---|---|---|
@@ -570,16 +570,16 @@ With file conversion the median is 6.5 s (19 s before). The machine was probably
 
 | First sight of version | Board (connections) | SwiftRoute | KiCadRoutingTools | trouting |
 |---|---|---|---|---|
-| 206355a | tiliqua-motherboard (531) | nothing written | out of memory | time limit |
+| 686c26a | tiliqua-motherboard (531) | nothing written | out of memory | time limit |
 | | stm32h7-hdmi-sodimm (567) | 200 err | out of memory | 199 err |
 | | discretesim-hwtest (582) | clean | 2 open | clean |
 | | kintex-pcie (706) | 8 open | out of memory | time limit |
-| b36c26d | buildbotics-controller (890) | **clean**, 573 s | out of memory | out of memory |
+| f5d2fd5 | buildbotics-controller (890) | **clean**, 573 s | out of memory | out of memory |
 | | emberone (1,125) | **clean**, 182 s | out of memory | time limit |
 | | stmp157-som-evb | 2 open, time limit | out of memory | time limit |
 | | imx8mp-som-evb | 3 open | out of memory | out of memory |
 
-The first four taught the fixes in b36c26d and are all clean since. The memory cap decided most of the other two routers' results here; they were not tried with more. cm5io, too big for 1.5 GB before, is clean in 979 MB.
+The first four taught the fixes in f5d2fd5 and are all clean since. The memory cap decided most of the other two routers' results here; they were not tried with more. cm5io, too big for 1.5 GB before, is clean in 979 MB.
 
 **Still open:** rp2040-devboard (3 open), rp2350-pico2-bb48 (12), cvbs-mipi-bridge (1), cm4-lvds-adapter (5 mask errors). From DSN, copper text and mask openings are missing.
 
@@ -587,7 +587,7 @@ The first four taught the fixes in b36c26d and are all clean since. The memory c
 
 ![SwiftRoute and four other routers on 13 boards](img/popular-boards.svg)
 
-Thirteen well-known boards, routed again from nothing. The makers' parts, outline and rules were kept; their tracks, vias and copper pours were removed. Each result was judged by KiCad 10's own check, counting only errors that the bare board didn't have. SwiftRoute is commit ef9c6bd, the rivals are fastroute 0.2.0, Freerouting 2.6.0, KiCadRoutingTools 376728b and trouting 0.5.2 (e795e70).
+Thirteen well-known boards, routed again from nothing. The makers' parts, outline and rules were kept; their tracks, vias and copper pours were removed. Each result was judged by KiCad 10's own check, counting only errors that the bare board didn't have. SwiftRoute is commit a75610f, the rivals are fastroute 0.2.0, Freerouting 2.6.0, KiCadRoutingTools 376728b and trouting 0.5.2 (e795e70).
 
 ### Connections open / rule errors
 
