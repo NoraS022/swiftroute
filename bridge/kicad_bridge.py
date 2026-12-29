@@ -48,7 +48,7 @@ import pcbnew
 
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "tools"))
 import kicad  # noqa: E402
-from spec import expand, read as read_spec  # noqa: E402
+from spec import expand, ohms, read as read_spec, solder_mask  # noqa: E402
 
 NM = 1_000_000  # per mm
 DRILL = 1 << 29
@@ -194,7 +194,8 @@ def electrical_needs(path, board, pads, net_names, layers, board_path):
         elec[n] = (short, loud, soft, vias)
         if cost != [100] * nl:
             price[n] = cost
-    return dict(S=S, start=start, want=want, price=price, elec=elec, height=height, near=near)
+    return dict(S=S, pairs=spec.get("pairs", []), start=start, want=want, price=price, elec=elec, height=height, near=near,
+                copper=t, gaps=gaps, er=[d[2] for d in diel] if len(diel) == nl - 1 else [4.4] * (nl - 1), mask=solder_mask(board_path))
 
 
 def write_needs(o, needs, board, pads, ids, layers, pours, lx, ly, step):
@@ -812,11 +813,70 @@ def export(args):
         w = min(w, most) if most else w
         return max(w, least) if least else w
 
+    # Nets with an impedance get a class of their own, with the width for it on each layer.
+    wide = {(z.GetNetname(), layers.index(lid)): max(z.GetLocalClearance() or 0, 0) for z in board.Zones() if not z.GetIsRuleArea() and z.GetNetname() in ids
+            and z.GetBoundingBox().GetWidth() * z.GetBoundingBox().GetHeight() >= 0.6 * W * H for lid in z.GetLayerSet().CuStack() if lid in layers}
+    tuned, exact, pair_gap, apart = {}, {}, {}, {}
+    mates = [(p["nets"], p["ohms"], p.get("gap_mm")) for p in needs["pairs"] if p.get("ohms")] if needs else []
+    asks = {n: (s["ohms"], None) for n, s in needs["S"].items() if s.get("ohms")} if needs else {}
+    asks.update({n: (z, gap or 0) for two, z, gap in mates for n in two})
+    for n, (z, gap) in sorted(asks.items()):
+        if n not in ids or n in pours:
+            continue
+        cname = used[net_class[n]][2]
+        base = kclasses[cname]
+        if gap is not None:
+            gap = max(gap or base.GetDiffPairGap() / NM, own_clears.get(cname, base.GetClearance()) / NM)
+        key = f"{cname}_Z{z:g}" + (f"_{gap:g}" if gap else "")
+        tuned[key] = (z, gap, cname)
+        used[key] = (base, base.GetTrackWidth(), cname)
+        net_class[n] = key
+        needs["want"].pop(n, None)
+    used = {k: v for k, v in used.items() if k in net_class.values()} if tuned else used
+
+    def tune(grid=None):
+        """Widths and gaps for the impedances; the tracks of a pair lie a whole number of cells apart."""
+        for key, (z, gap, cname) in tuned.items():
+            near = own_clears.get(cname, kclasses[cname].GetClearance())
+            q = f"{z:g}" + (f"/{gap:g}" if gap else "") + (f"~{grid / NM:g}" if gap and grid else "")
+            beside = {k: max(near, c, 1000) / NM for (_, k), c in sorted(wide.items())}
+            got = ohms(names, needs["copper"], needs["gaps"], needs["er"], needs["mask"], {k for _, k in wide} | inner_planes, beside, [q])[q]
+            low = project_setting(args.board, "rules", "min_track_width") or 0
+            exact[key] = {}
+            for k, v in got.items():
+                least, most, _ = own_widths.get(cname, {}).get(k, (None, None, None))
+                w = int(round(v[0] * 1000)) * 1000
+                exact[key][k] = max(min(w, most or w), least or 0, int(low * NM))
+                if grid and exact[key][k] != w and k not in plane_layers:
+                    print(f"note: {q.split('~')[0]} ohm needs {w / NM:g} mm on {names[k]}, but the board's rules make it {exact[key][k] / NM:g}", flush=True)
+            apart[key] = {k: v[1] for k, v in got.items() if len(v) > 1}
+            if gap and grid and got:
+                # The router rounds width and gap to whole cells: halfway between the layers' gaps suits each.
+                g = [v[1] for k, v in got.items() if k not in plane_layers] or [0]
+                pair_gap[key] = max(int((min(g) + max(g)) / 2 * NM), kclasses[cname].GetClearance())
+
+    tune()
     used_width = {b: c.GetTrackWidth() for (c, _, b) in used.values()}
     clear_of = lambda c, base: own_clears.get(base, c.GetClearance())
-    widths = [width_on(b, w, k) for (_, w, b) in used.values() for k in range(nl)]
+    def width_of(key, k):
+        _, width, base = used[key]
+        return exact.get(key, {}).get(k) or width_on(base, width, k)
+
+    widths = [width_of(key, k) for key in used for k in range(nl)]
     clrs = [clear_of(c, b) for (c, _, b) in used.values()]
     pitch, gx, gy = choose_grid(pads, lx, ly, min(widths), min(clrs), edge_clr, args.pitch)
+    tune(pitch)
+    for key, (z, gap, _) in tuned.items():
+        has = ", ".join(f"{w / NM:g} mm{f' and {apart[key][k]:g} apart' if k in apart[key] else ''} on {names[k]}" for k, w in sorted(exact[key].items()) if k not in plane_layers)
+        print(f"{z:g} ohm{' a pair' if gap else ''}: {has or 'no plane is near any layer, so it means nothing here'}", flush=True)
+        for n in (n for n in net_names if net_class[n] == key and exact[key]):
+            # Without a plane beside it a track has no steady impedance.
+            cost = needs["price"].get(n, [100] * nl)
+            if any(k not in exact[key] for k in range(nl)):
+                needs["price"][n] = [c * (1 if k in exact[key] else 3) for k, c in enumerate(cost)]
+
+    if pair_gap and pitch > 0.1 * NM:
+        print(f"note: on this {pitch / NM:g} mm grid a pair's slanted parts lie too far apart; --pitch 0.1 or 0.05 keeps it closer to its impedance", flush=True)
 
     o = Out()
     o.add("wend-board 1")  # the first name; programs from before 2026-12-23 read no other. swiftroute reads both
@@ -835,13 +895,13 @@ def export(args):
         o.add("layer", name, d, *(["plane"] if k in plane_layers else []))
     noisy, quiet = set(args.noisy), set(args.quiet)
     for key, (c, width, base) in used.items():
-        words = ["class", safe_name(key), "width", width_on(base, width, 0), "clearance", clear_of(c, base),
+        words = ["class", safe_name(key), "width", width_of(key, 0), "clearance", clear_of(c, base),
                  "via", c.GetViaDiameter(), c.GetViaDrill()]
         for k in range(1, nl):
-            if width_on(base, width, k) != width_on(base, width, 0):
-                words += ["layer_width", k, width_on(base, width, k)]
-        if c.GetDiffPairGap() > 0:
-            words += ["gap", c.GetDiffPairGap()]
+            if width_of(key, k) != width_of(key, 0):
+                words += ["layer_width", k, width_of(key, k)]
+        if pair_gap.get(key, c.GetDiffPairGap()) > 0:
+            words += ["gap", pair_gap.get(key, c.GetDiffPairGap())]
         words += ["priority", prio.get(base, prio.get(key, 0))]
         if base in noisy or key in noisy:
             words.append("noisy")
@@ -856,6 +916,9 @@ def export(args):
     if len(diel) == nl - 1:
         o.add("gaps", *[int(d[1] * 1e6) for d in diel])
     if needs:
+        if tuned:
+            o.add("#er", *[f"{e:g}" for e in needs["er"]])
+            o.add("#mask", int(needs["mask"][0] * NM), needs["mask"][1])
         write_needs(o, needs, board, pads, ids, layers, pours, lx, ly, max(pitch // 2, 50_000))
     # Which layers each poured net has a zone on: a pad of it on none of them needs a via down.
     zone_layers = {}
@@ -871,11 +934,10 @@ def export(args):
         for ln in sorted(zone_layers[n]):
             o.add("zone", safe_name(n), ln)
     # Every zone that covers most of the board, trusted to join pads or not (for tools/elec.py).
-    wide = {(z.GetNetname(), board.GetLayerName(lid)) for z in board.Zones() if not z.GetIsRuleArea() and z.GetNetname() in ids
-            and z.GetBoundingBox().GetWidth() * z.GetBoundingBox().GetHeight() >= 0.6 * W * H for lid in z.GetLayerSet().CuStack() if lid in layers}
-    for n, ln in sorted(wide):
+    for n, ln in sorted((n, names[k]) for n, k in wide):
         o.add("fill", safe_name(n), ln)
     pairs = [tuple(p.split(",")) for p in args.pair] or find_pairs(set(net_names))
+    pairs += [tuple(two) for two, _, _ in mates if tuple(two) not in pairs and tuple(two)[::-1] not in pairs]
     for p, q in pairs:
         if p in ids and q in ids:
             o.add("pair", safe_name(p), safe_name(q))

@@ -58,6 +58,14 @@ want NET W0 W1 ...            the width its current asks for, per layer
 price NET P0 P1 ...           price of each layer for this net, in percent
 height H0 H1 ...              height of each layer over ground
 near L M D                    layers L and M (by number) are D apart
+copper T0 T1 ...              thickness of each copper layer
+gaps G0 G1 ...                insulation between each two layers
+fill NET LAYER                a zone of NET covers most of LAYER
+#er E0 E1 ...                 permittivity of each gap, and the solder mask's thickness and
+#mask T E                     permittivity: for `swiftroute ohms` and the score of impedances
+#plane LAYER                  a plane that a track's return current runs in; without any such line,
+                              layers marked `plane` and those of `fill` count
+#beside LAYER D               ground is poured on LAYER, D from its tracks
 hum LAYERS X Y HW HH loud|soft LEVEL
                               fixed copper that makes or minds noise
 keepout LAYERS X Y HW HH [novia]

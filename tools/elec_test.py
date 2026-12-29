@@ -106,4 +106,18 @@ with tempfile.TemporaryDirectory() as d:
     barrel = E.RHO * E.load_light(os.path.join(d, "b.wb"), os.path.join(d, "r.wr")).z[-1] * 1e-3 / (math.pi * (0.3e-3 + E.PLATE) * E.PLATE)
     close("drop over kept copper", v["dc"]["drop_mv"], 1e3 * (E.RHO * 20e-3 / (0.2e-3 * 35e-6) + 2 * barrel), 0.05)
     assert E.analyse(os.path.join(d, "b.wb"), spec, os.path.join(d, "cut.wr"))["open"] == ["V"], "a real gap still shows"
+# 11. Impedance, by swiftroute's field solver: Hammerstad and Jensen give 66.5 ohm for 0.2 mm of this board
+# without a mask, whichever net the plane is of. Half a track off its plane counts as off, and so does no plane.
+def track(fills, target=66.1, w=0.2, mate=None, net="V"):
+    b = board(fills=fills, mask=(0, 1), pads=[pad("V", "A.1", 5, 10), pad("V", "B.1", 25, 10)],
+              segs=[("V", 0, 5, 10, 25, 10, w)] + ([("W", 0, 5, 10 + mate, 25, 10 + mate, w)] if mate else []))
+    return E.impedance(b, E.references(b), net, target, "W" if mate else None)
+u = 0.2 / 0.2104
+off, z = track(gnd_fill)
+close("impedance of a track", z, 66.5, 0.03); assert off == 0
+assert track([("VDD", 1, rect(0, 0, 60, 30))])[1] == z and track(gnd_fill, w=0.6)[0] > 18
+close("track without a plane (mm)", track([])[0], 19, 0.03); assert track([])[1] is None
+close("off the plane's edge (mm)", track([("GND", 1, rect(0, 0, 60, 30)[:1] + [rect(15, 5, 40, 15)[0]])])[0], 9.5, 0.08)
+close("far apart, a pair is two tracks", track(gnd_fill, mate=4.0)[1], 2 * z, 0.01)
+assert track(gnd_fill, mate=0.35)[1] < 1.8 * z; print("ok   close together, a pair has less than twice")
 print("all checks passed")

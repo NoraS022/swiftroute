@@ -30,6 +30,8 @@ A wrong figure gives a confident wrong layout. Leave out what you can't find, an
 | `copper_mm` | your order: 1 oz is 0.035, half an ounce 0.0175. One figure per layer, from the top down | 0.035 outside, 0.0175 inside |
 | `gaps_mm` | the stack-up drawing: insulation between each two layers, from the top down | with 4 layers 0.2104, 1.065, 0.2104; else 1.5 mm split evenly |
 | `pad_holes_mm` | the part's drawing or your footprint: the drill | each hole counts as wide as its pad: safe, but vias keep further away than they need to |
+| `er` | the stack-up table: permittivity of each insulation, from the top down. Only for impedances | 4.4 |
+| `mask_mm`, `mask_er` | the solder mask's thickness and permittivity. Only for impedances | 0.01 and 3.3 |
 | `via_holes_mm` | your via settings | read from the via's name if it says, else half the via |
 | `ground` | the net whose plane returns the current | `GND` |
 
@@ -78,8 +80,23 @@ They work together: without both, the router has nothing to keep apart.
 | Key | Meaning |
 |---|---|
 | `"fast": true` | keep ground beside it: clocks, USB, SPI, CAN. `bare_mm` is how far it may run without (5 for USB, 15 for slow buses) |
-| `pairs`: `nets`, `gap_mm`, `mismatch_mm`, `area_mm2` | with `gap_mm` the two are routed side by side. The others are limits for the score. Pairs named `X_P`/`X_N`, `X_DP`/`X_DN`, `X_DP`/`X_DM` or `X+`/`X-` are found without an entry |
+| `"ohms": 50` | the track's impedance: SwiftRoute works out the width on each layer ([below](#impedance)) |
+| `pairs`: `nets`, `gap_mm`, `ohms`, `mismatch_mm`, `area_mm2` | with `gap_mm` or `ohms` the two are routed side by side; `ohms` is the pair's differential impedance. The others are limits for the score. Pairs named `X_P`/`X_N`, `X_DP`/`X_DN`, `X_DP`/`X_DM` or `X+`/`X-` are found without an entry |
 | `match`: `name`, `nets`, `tolerance_mm`, `length_mm` | nets of equal length: the shorter ones get bends where there is room, until they are within `tolerance_mm` (0.5) of the longest, or of `length_mm`. `report.txt` says if it worked |
+
+#### Impedance
+
+```
+"nets":  {"RF_OUT": {"ohms": 50}},
+"pairs": [{"nets": ["USB_DP", "USB_DM"], "ohms": 90, "gap_mm": 0.15}]
+```
+
+- **What to ask for** is in the standard or the chip's datasheet: 50 for radio, 90 for USB, 100 for Ethernet, HDMI and LVDS. A short slow track needs none. `ohms` is what the track shall be; `z` in section 3 is what drives it.
+- **It needs a plane.** The width follows from the distance to the planes above and below, so a layer without one gets no width and costs three times as much. A board without planes gets a note, and nothing changes.
+- **Fill in `gaps_mm`, `copper_mm` and `er`** from the board house's stack-up. A wrong gap gives a wrong width. The import prints each width it chose.
+- **On two layers** 50 ohm takes about 2.9 mm on a 1.6 mm board: too wide for most parts. That is physics, so take four layers.
+- **Pairs like a fine grid.** Their tracks lie whole cells apart, and slanted parts come out further apart than straight ones. `--pitch 0.05` or `0.1` keeps them closer.
+- `width_mm` wins over `ohms`, and `ohms` over the width for a `current`.
 
 ### 5. Rules for single nets
 
@@ -115,4 +132,4 @@ After routing, `swiftroute-elec` lists what is over its limit, worst first. [GUI
 
 ## With KiCad
 
-`swiftroute-kicad export --elec` and `swiftroute-elec` read the same file. From KiCad's own board the bridge already knows the holes, the rules, the layer stack and the pours, so it uses only `ground`, `heat_k` and the electrical keys in `nets`. It ignores `board`, `pairs`, `match` and the keys of section 5; it has options for those ([COMMANDS.md](COMMANDS.md#the-bridge-bridgekicad_bridgepy)).
+`swiftroute-kicad export --elec` and `swiftroute-elec` read the same file. From KiCad's own board the bridge already knows the holes, the rules, the layer stack and the pours, so it uses only `ground`, `heat_k`, the electrical keys in `nets`, and the `pairs` that have `ohms`. It ignores `board`, other `pairs`, `match` and the keys of section 5; it has options for those ([COMMANDS.md](COMMANDS.md#the-bridge-bridgekicad_bridgepy)).

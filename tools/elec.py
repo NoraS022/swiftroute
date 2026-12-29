@@ -24,7 +24,7 @@ formula is an upper bound, and the heating formula leaves out the planes, so bot
 """
 import argparse, json, math, re, sys
 import numpy as np
-from spec import expand, read
+from spec import expand, ohms, read, solder_mask
 
 RHO = 1.72e-8            # ohm m, copper at 20 C
 MU0 = 4e-7 * math.pi
@@ -74,6 +74,7 @@ def load(path):
     at = {l: k for k, l in enumerate(lids)}
     b.nl = len(lids)
     b.cu, b.below, b.er = stackup(path, b.names)
+    b.mask = solder_mask(path)
     b.z = [0.0]
     for k in range(b.nl - 1):
         b.z.append(b.z[-1] + b.below[k] + b.cu[k] / 2 + b.cu[k + 1] / 2)
@@ -122,10 +123,14 @@ def load_light(wb, routes):
     b = Board(); b.segs, b.vias, b.pads, b.fills, b.masks = [], [], [], [], {}
     mm = lambda v: int(v) / 1e6
     nets, cls, zones, guards, kinds = {}, {}, [], [], []
-    b.names = []; cu = gaps = None
+    b.names = []; cu = gaps = er = None; b.mask = (0.01, 3.3)
     last = None; ox = oy = 0
     for line in open(wb):
         w = line.split()
+        if w and w[0] == "#er":
+            er = [float(v) for v in w[1:]]
+        elif w and w[0] == "#mask":
+            b.mask = (mm(w[1]), float(w[2]))
         if not w or w[0][0] == "#":
             continue
         k = w[0]
@@ -178,7 +183,7 @@ def load_light(wb, routes):
                 b.segs.append((p["net"], l, x - hw, y + hh, x + hw, y - hh, 2 * r))
     n = len(b.names); b.nl = n
     b.cu = cu or [0.035] + [0.0175] * (n - 2) + [0.035]
-    b.below = (gaps or ([0.2104, 1.065, 0.2104] if n == 4 else [1.5 / max(1, n - 1)] * (n - 1))) + [0]; b.er = [4.4] * n
+    b.below = (gaps or ([0.2104, 1.065, 0.2104] if n == 4 else [1.5 / max(1, n - 1)] * (n - 1))) + [0]; b.er = er + er[-1:] if er and len(er) == n - 1 else [4.4] * n
     b.z = [0.0]
     for l in range(n - 1):
         b.z.append(b.z[-1] + b.below[l] + (b.cu[l] + b.cu[l + 1]) / 2)
@@ -193,7 +198,7 @@ def load_light(wb, routes):
         for l in range(n):
             if bits >> l & 1:
                 m = b.masks.setdefault((net, l), grid(b, RASTER)); paint(m, b, RASTER, box(ox + x, oy + y, hw + 1e-3, hh + 1e-3))
-    clr = dict((n, cls.get(c, 0.15)) for n, c in kinds)
+    clr = b.clr = dict((n, cls.get(c, 0.15)) for n, c in kinds)
     known = {z[0] for z in zones}
     for net in known - {g[0] for g in guards}:
         for l in range(n):
@@ -711,6 +716,88 @@ def tree(points):
 
 # ---- the report
 
+OFF = 0.10               # how far from its target an impedance may be: what board houses hold
+
+
+def references(b):
+    """Layers that a plane covers, of whatever net: {layer: its copper}. The return current runs in it."""
+    out = {}
+    nets = {(n, l) for n, l, _ in b.fills} | set(getattr(b, "masks", {}))
+    for net in sorted({n for n, _ in nets}):
+        for l, m in enumerate(ground_masks(b, net)):
+            j, i = np.nonzero(m) if (net, l) in nets else ((), ())
+            if len(i) and (np.ptp(i) + 1) * (np.ptp(j) + 1) >= 0.6 * m.size:
+                out[l] = out.get(l, 0) | m
+    return out
+
+
+def beside(b, net, P):
+    """From each point of a net's tracks to the edge of other nets' poured copper in the same layer, mm."""
+    out = np.full(len(P), 9.0)
+    for l in {int(l) for l in P[:, 2]}:
+        at = P[:, 2] == l
+        for other, k, rings in b.fills:
+            if other == net or k != l:
+                continue
+            for r in rings:
+                q = np.roll(r, -1, axis=0); d = q - r; n = np.maximum((d ** 2).sum(axis=1), 1e-12)
+                v = P[at, None, :2] - r[None]
+                t = np.clip((v * d).sum(axis=2) / n, 0, 1)
+                out[at] = np.minimum(out[at], np.hypot(*np.moveaxis(v - t[..., None] * d, 2, 0)).min(axis=1))
+        # Pours without KiCad are a raster, too coarse to tell less than the clearance that they keep.
+        for (other, k), m in getattr(b, "masks", {}).items():
+            if other != net and k == l:
+                c = int(1.6 / RASTER); wide = np.pad(m, c); dj, di = np.mgrid[-c:c + 1, -c:c + 1]
+                i = np.clip(np.rint((P[at, 0] - b.x0) / RASTER).astype(int), 0, m.shape[1] - 1) + c
+                j = np.clip(np.rint((P[at, 1] - b.y0) / RASTER).astype(int), 0, m.shape[0] - 1) + c
+                d = np.where(wide[j[:, None, None] + dj, i[:, None, None] + di], np.hypot(di, dj) * RASTER, 9.0).min(axis=(1, 2))
+                out[at] = np.minimum(out[at], np.maximum(d, P[at, 6] / 2 + max(b.clr.get(net, 0), b.clr.get(other, 0))))
+    return out
+
+
+def impedance(b, refs, net, target, mate=None):
+    """Millimetres of a net's track that are off its impedance by more than OFF, or have no plane beside
+    them, and the impedance of the rest by length. Tracks inside the net's own pads don't count."""
+    P = samples(b, net, fills=False)
+    pads = [p for p in b.pads if p["net"] == net]
+    P = P[[not any(l in p["layers"] and in_pad(p, x, y) for p in pads) for x, y, l in P[:, :3]]] if len(P) else P
+    if not len(P):
+        return 0.0, None
+    if not hasattr(b, "rdist"):
+        b.rdist = {l: ground_distance(m) for l, m in refs.items()}
+    i = np.clip(np.rint((P[:, 0] - b.x0) / RASTER).astype(int), 0, grid(b, RASTER).shape[1] - 1)
+    j = np.clip(np.rint((P[:, 1] - b.y0) / RASTER).astype(int), 0, grid(b, RASTER).shape[0] - 1)
+    Q = samples(b, mate, fills=False) if mate else P[:0]
+    asked, of = {}, []
+    for (x, y, l, *_, w, _), a, c, own in zip(P, i, j, beside(b, net, P)):
+        l = int(l)
+        around = [max([q for q in refs if q < l], default=None), min([q for q in refs if q > l], default=None)]
+        if not any(q is not None and b.rdist[q][c, a] <= 0.3 for q in around):
+            of.append(None)
+            continue
+        # Ground poured in the track's own layer, and the partner's edge, in steps of 5 % and up.
+        step = lambda v: round(0.01 * 1.05 ** round(math.log(max(v, 0.02) / 0.01, 1.05)), 4)
+        own = step(own - w / 2) if own - w / 2 < 1.5 else 0
+        gap = 0.0
+        R = Q[Q[:, 2] == l] if len(Q) else Q
+        if len(R):
+            d = np.hypot(R[:, 0] - x, R[:, 1] - y); k = int(d.argmin())
+            across = abs((R[k, 0] - x) * R[k, 5] - (R[k, 1] - y) * R[k, 4])     # square to the partner's track
+            gap = (across if d[k] < across + STEP else d[k]) - (w + R[k, 6]) / 2
+            gap = step(gap) if gap < 3 else 0.0
+        q = f"{w:.4g}" + (f"/{gap:.4g}" if gap else "") + f"@L{l}"
+        asked.setdefault((l, own), set()).add(q); of.append((l, own, q))
+    z = {}
+    for (l, own), qs in sorted(asked.items()):
+        got = ohms(b.names, b.cu, b.below[:b.nl - 1], b.er[:b.nl - 1], b.mask, set(refs), {l: own} if own else {}, sorted(qs))
+        z.update({(l, own, q): v[l][0] * (2 if mate and "/" not in q else 1) for q, v in got.items() if l in v})
+    Z = np.array([z.get(k, np.nan) if k else np.nan for k in of])
+    off = ~(np.abs(Z / target - 1) <= OFF)
+    known = ~np.isnan(Z)
+    mean = float((Z[known] * P[known, 3]).sum() / P[known, 3].sum()) if known.any() else None
+    return float(P[off, 3].sum()), mean
+
+
 def analyse(path, spec, routes=None):
     b = load_light(path, routes) if routes else load(path)
     gname = spec.get("ground", "GND")
@@ -733,6 +820,8 @@ def analyse(path, spec, routes=None):
             for x, y in at:
                 hot[n] |= np.hypot(A[:, 0] - x, A[:, 1] - y) < sw.get("reach", 5)
     nets, checks = {}, []
+    mates = {n: (p["ohms"], two[1 - k]) for p in spec.get("pairs", []) if p.get("ohms") for two in [p["nets"]] for k, n in enumerate(two)}
+    refs = references(b) if mates or any(s.get("ohms") for s in S.values()) else {}
     def check(net, what, value, limit, unit):
         if value is not None and limit:
             checks.append(dict(net=net, what=what, value=round(float(value), 4), limit=limit, unit=unit, ratio=round(float(value) / limit, 3)))
@@ -778,6 +867,11 @@ def analyse(path, spec, routes=None):
             check(n, "inductance", r.get("nh"), s["nh"], "nH")
         if s.get("fast"):
             check(n, "bare", r.get("bare"), s.get("bare_mm", 10), "mm")
+        if (n in mates or s.get("ohms")) and not poured:
+            want, mate = mates.get(n, (s.get("ohms"), None))
+            off, mean = impedance(b, refs, n, want, mate)
+            r["ohms"], r["ohms_off_mm"] = mean and round(mean, 1), round(off, 2)
+            check(n, "impedance", off, round(max(2.0, 0.1 * r["length"]), 2), "mm")
         r["whole"] = not r.get("dc", {}).get("open") if poured else whole(b, n, pads)
         if not r["whole"]:
             # A net that isn't there has no noise and no drop: its checks count as failed.

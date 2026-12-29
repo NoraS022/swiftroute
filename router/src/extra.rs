@@ -204,6 +204,7 @@ const NET: &[(&str, Kind)] = &[
     ("z", Kind::Some),
     ("c", Kind::Some),
     ("nh", Kind::Some),
+    ("ohms", Kind::Some),
     ("fast", Kind::Flag),
     ("bare_mm", Kind::Some),
     ("ignore", Kind::Texts),
@@ -218,10 +219,13 @@ const BOARD: &[(&str, Kind)] = &[
     ("hole_clearance_mm", Kind::Length),
     ("copper_mm", Kind::Lengths),
     ("gaps_mm", Kind::Lengths),
+    ("er", Kind::Lengths),
+    ("mask_mm", Kind::Length),
+    ("mask_er", Kind::Some),
     ("pad_holes_mm", Kind::Table(&Kind::Length)),
     ("via_holes_mm", Kind::Table(&Kind::Length)),
 ];
-const PAIR: &[(&str, Kind)] = &[("nets", Kind::Texts), ("gap_mm", Kind::Length), ("mismatch_mm", Kind::Some), ("area_mm2", Kind::Some)];
+const PAIR: &[(&str, Kind)] = &[("nets", Kind::Texts), ("gap_mm", Kind::Length), ("ohms", Kind::Some), ("mismatch_mm", Kind::Some), ("area_mm2", Kind::Some)];
 const MATCH: &[(&str, Kind)] = &[("name", Kind::Text), ("nets", Kind::Texts), ("tolerance_mm", Kind::Length), ("length_mm", Kind::Number)];
 const NETS: Kind = Kind::Table(&Kind::Object(NET));
 const TOP: &[(&str, Kind)] = &[
@@ -532,6 +536,7 @@ fn nm(v: f64) -> u64 {
 pub struct Pair {
     pub nets: (usize, usize),
     pub gap: Option<u64>,
+    pub ohms: Option<f64>,
 }
 
 pub struct Match {
@@ -606,7 +611,7 @@ impl Extra {
                 let Value::Map(p) = p else { continue };
                 let two = texts(p, "nets");
                 match two.iter().map(one).collect::<Option<Vec<usize>>>().as_deref() {
-                    Some([a, b]) if a != b => pairs.push(Pair { nets: (*a, *b), gap: num(p, "gap_mm").map(nm) }),
+                    Some([a, b]) if a != b => pairs.push(Pair { nets: (*a, *b), gap: num(p, "gap_mm").map(nm).filter(|g| *g > 0), ohms: num(p, "ohms") }),
                     _ if two.is_empty() => {}
                     _ => notes.push(format!("the pair {} isn't two nets of this board", two.join(" / "))),
                 }
@@ -681,6 +686,29 @@ impl Extra {
     pub fn rules(&self, net: usize) -> (Option<u64>, Option<u64>, Option<u32>) {
         let n = &self.nets[net];
         (num(n, "width_mm").filter(|w| *w > 0.0).map(nm), num(n, "clearance_mm").map(nm), num(n, "priority").map(|p| p as u32))
+    }
+
+    /// The impedance asked for a net: ohms, and the gap to its partner if they are a pair's.
+    pub fn ohms(&self, net: usize) -> Option<(f64, Option<Option<u64>>)> {
+        let pair = self.pairs.iter().find(|p| p.ohms.is_some() && (p.nets.0 == net || p.nets.1 == net));
+        pair.and_then(|p| p.ohms.map(|z| (z, Some(p.gap)))).or_else(|| num(&self.nets[net], "ohms").map(|z| (z, None)))
+    }
+
+    /// The layer stack for `ohms`; `planes` cover their layers, `beside` is ground poured around the tracks.
+    pub fn stack(&self, names: &[String], planes: &[usize], beside: Vec<(usize, f64)>) -> Result<crate::ohms::Stack, String> {
+        let er = numbers(&self.board, "er");
+        if !er.is_empty() && er.len() != self.gaps.len() || er.iter().any(|e| *e < 1.0) {
+            return Err(format!("board.er needs {} numbers of 1 or more, one per gap, from the top down", self.gaps.len()));
+        }
+        Ok(crate::ohms::Stack {
+            names: names.to_vec(),
+            copper: self.copper.clone(),
+            er: if er.is_empty() { vec![4.4; self.gaps.len()] } else { er },
+            gaps: self.gaps.clone(),
+            mask: (num(&self.board, "mask_mm").unwrap_or(0.01), num(&self.board, "mask_er").unwrap_or(3.3).max(1.0)),
+            planes: planes.to_vec(),
+            beside,
+        })
     }
 
     pub fn pours(&self, net: usize) -> Vec<String> {
@@ -928,6 +956,7 @@ pub fn form(f: &Facts) -> String {
     s.push_str("  \"edge_mm\": null,\n  \"hole_clearance_mm\": null,\n");
     let _ = writeln!(s, "  // From the top down: {}.\n  // Copper thickness of each (1 oz is 0.035, half an ounce 0.0175), then the insulation between each two.", f.layers.join(", "));
     let _ = writeln!(s, "  \"copper_mm\": [{}],\n  \"gaps_mm\": [{}],", nulls(nl), nulls(nl.saturating_sub(1)));
+    let _ = writeln!(s, "  // Only for impedance: the insulation's permittivity (FR4: about 4.4), per gap.\n  \"er\": [{}],", nulls(nl.saturating_sub(1)));
     s.push_str("  // Holes. Until you say, a pad's hole is taken to be as wide as its pad, which is safe but wastes room.\n  // A key is a padstack, a pin such as \"J1.2\", or a pattern.\n");
     let table = |s: &mut String, key: &str, rows: Vec<(String, String)>, last: bool| {
         let _ = write!(s, "  \"{}\": {{", key);
@@ -967,9 +996,9 @@ pub fn form(f: &Facts) -> String {
             let _ = write!(s, "\n  //   {}", c.join("  "));
         }
     }
-    s.push_str("\n},\n\n// Differential pairs. With `gap_mm` they are routed side by side; `mismatch_mm` is how far lengths may differ.\n\"pairs\": [");
+    s.push_str("\n},\n\n// Differential pairs. With `gap_mm` they are routed side by side, and with `ohms` (USB: 90) at the width for it;\n// `mismatch_mm` is how far lengths may differ. A single track's impedance is `\"ohms\": 50` in its net's entry.\n\"pairs\": [");
     for (k, p) in f.pairs.iter().enumerate() {
-        let _ = write!(s, "{}\n  {{\"nets\": [{}, {}], \"gap_mm\": null, \"mismatch_mm\": null}}", if k == 0 { "" } else { "," }, json(&p.0), json(&p.1));
+        let _ = write!(s, "{}\n  {{\"nets\": [{}, {}], \"gap_mm\": null, \"ohms\": null, \"mismatch_mm\": null}}", if k == 0 { "" } else { "," }, json(&p.0), json(&p.1));
     }
     s.push_str(if f.pairs.is_empty() { "],\n" } else { "\n],\n" });
     s.push_str("\n// Nets of equal length, for instance:  {\"name\": \"bus\", \"nets\": [\"D[0-7]\"], \"tolerance_mm\": 0.5}\n\"match\": []\n}\n");

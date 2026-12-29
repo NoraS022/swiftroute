@@ -108,6 +108,36 @@ fn rules_for_single_nets() {
 }
 
 #[test]
+fn an_impedance_sets_the_widths() {
+    let dir = folder("ohms");
+    let plain = example("tiny.extra.json");
+    let json = plain.replace("\"CLK\": {", "\"CLK\": {\"ohms\": 50, ").replace("\"pairs\": []", "\"pairs\": [{\"nets\": [\"DATA_IN\", \"VCC\"], \"ohms\": 90}]");
+    let (code, says, wb) = import(&dir, &json);
+    assert_eq!(code, Some(0), "{}", says);
+    let class = |net: &str| -> Vec<u64> {
+        let name = wb.lines().filter(|l| l.starts_with("net ")).map(|l| l.split(' ').collect::<Vec<_>>()).find(|w| w[2] == net).unwrap()[3].to_string();
+        line(&wb, &format!("class {} ", name)).iter().filter_map(|w| w.parse().ok()).collect()
+    };
+    // 0.21 mm over the plane, 1 oz, 4.4, usual mask, ground beside the tracks of that layer only.
+    // Hammerstad and Jensen give 0.38 mm without the mask.
+    let clk = class("CLK");
+    assert!((340_000..380_000).contains(&clk[0]), "{:?}", clk);
+    assert!(wb.lines().any(|l| l.starts_with("price CLK 100 900 100 300")), "no plane, three times the price: {}", wb);
+    assert!(wb.contains("\npair DATA_IN VCC\n") || wb.contains("\npair VCC DATA_IN\n"), "{}", wb);
+    assert!(!wb.contains("\nwant VCC"), "the impedance's width stays");
+    // The pair's tracks are a whole number of cells apart on the top layer.
+    let (pitch, vcc) = (line(&wb, "pitch ")[0].parse::<u64>().unwrap(), class("VCC"));
+    let gap = line(&wb, &format!("class {}", wb.lines().find(|l| l.starts_with("net ") && l.contains(" VCC ")).unwrap().split(' ').nth(3).unwrap())).windows(2).find(|w| w[0] == "gap").unwrap()[1].parse::<u64>().unwrap();
+    let off = (vcc[0] + gap) % pitch;
+    assert!(off.min(pitch - off) < pitch / 2, "{} {} {}", vcc[0], gap, pitch);
+    // The program's own answer on that board file agrees.
+    let o = run(&dir, &["ohms", "b.wb", &format!("{}@Top_Layer", clk[0] as f64 / 1e6)]);
+    let z: f64 = text(&o).split(' ').nth(1).unwrap().parse().unwrap();
+    assert!((z - 50.0).abs() < 0.2, "{}", z);
+    assert_eq!(run(&dir, &["ohms", "b.wb", "fifty"]).status.code(), Some(1));
+}
+
+#[test]
 fn mistakes_are_named() {
     let dir = folder("mistakes");
     for (json, wanted) in [
@@ -120,6 +150,7 @@ fn mistakes_are_named() {
         ("{\"board\": {\"via_holes_mm\": {\"VIA24\": 0.7}}}", "doesn't fit"),
         ("{\"ground\": \"GROUND\"}", "there is no net `GROUND`"),
         ("{\n\"board\": {},\n}", "line 3: expected a \"key\""),
+        ("{\"board\": {\"er\": [4.4]}, \"nets\": {\"CLK\": {\"ohms\": 50}}}", "board.er needs 3 numbers"),
         ("[]", "expected {...}"),
         ("", "ends too early"),
     ] {

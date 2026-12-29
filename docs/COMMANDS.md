@@ -88,6 +88,14 @@ swiftroute verify BOARD.wb ROUTES.wr
 
 `edit` changes `ROUTES.wr` in place, so copy it first if you may want it back. `-` reads the edits from standard input. `--px` is the picture's longer side, 300 to 4000 (1400). The edit language is in [DESK.md](DESK.md#edit).
 
+## Impedance
+
+```
+swiftroute ohms BOARD.wb|- OHMS... | OHMS/GAP... | OHMS/GAP~PITCH... | WIDTH@LAYER... | WIDTH/GAP@LAYER...
+```
+
+Track widths for an impedance, or the impedance of a width, all in mm: [ELECTRICAL.md](ELECTRICAL.md#impedance-swiftroute-ohms). It reads the layer stack from the board file, or from standard input for `-`. With `~PITCH` the pair's middles lie whole cells apart. To route with an impedance, put `ohms` in the spec ([EXTRA.md](EXTRA.md#impedance)).
+
 ## Working on a saved state
 
 ```
@@ -113,7 +121,7 @@ spice-eval CAND_DIR... --board BOARD.kicad_pcb --map OUT.wb.json [--top N]
 
 | Option | Meaning | Default |
 |---|---|---|
-| `--elec SPEC.json` | currents, switching and noise limits ([ELECTRICAL.md](ELECTRICAL.md)) | none |
+| `--elec SPEC.json` | currents, switching, noise limits and impedances ([ELECTRICAL.md](ELECTRICAL.md)) | none |
 | `--keep pours\|all\|none` | which existing tracks stay | `pours`: only those of nets SwiftRoute won't route |
 | `--pitch MM` | grid pitch. Rarely needed: fine pins get their own ways out, and `route` tries other pitches by itself | the one that puts the most pads on the grid |
 | `--neck MM` | the narrowest track, for the last bit into a fine pin | the project's minimum track width, or 0.127 |

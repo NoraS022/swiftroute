@@ -1399,6 +1399,8 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
     let hole_clearance = holes_given.unwrap_or(250_000);
 
     // ---- What the circuit needs, as widths, prices and levels of noise
+    let layer_names: Vec<String> = names.iter().map(|n| safe(n)).collect();
+    let mut tuned: Vec<Tuned> = Vec::new();
     let mut needs = None;
     if let Some(x) = &mut extra {
         let mut by_net: Vec<Vec<extra::Pad>> = (0..=net_names.len()).map(|_| Vec::new()).collect();
@@ -1423,6 +1425,49 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
                 classes.push(r);
             }
         }
+        // Widths for an impedance, a class for each such net. Any plane inside carries the returning current.
+        let mut planed: Vec<usize> = under.iter().copied().chain(inner.iter().copied()).collect();
+        planed.sort();
+        planed.dedup();
+        let mut cost = n.nets.iter().map(|e| e.price.clone()).collect::<Vec<_>>();
+        for id in (1..=net_names.len()).filter(|id| !poured[*id] && x.rules(*id).0.is_none()) {
+            let Some((z, pair)) = x.ohms(id) else { continue };
+            let c = class_of[id];
+            let near = classes[c].clearance / 1e6;
+            let s = x.stack(&layer_names, &planed, under.iter().map(|k| (*k, near)).collect())?;
+            let gap = pair.map(|g| (g.unwrap_or(0) as f64 / 1e6).max(near));
+            let known = tuned.iter().find(|t: &&Tuned| t.ohms == z && t.gap == gap && t.near == near).map(|t| t.widths.clone());
+            let widths = known.unwrap_or_else(|| s.widths(z, gap));
+            tuned.push(Tuned { net: id, ohms: z, gap, near, widths: widths.clone(), stack: s });
+            let Some(first) = widths.iter().flatten().next() else {
+                notes.push(format!("{}: no plane is near any layer, so {} ohm means nothing here", shown[id - 1], z));
+                continue;
+            };
+            let mut r = classes[c].clone();
+            r.name = format!("{}:{}", r.name.split(':').next().unwrap_or(""), net_names[id - 1]);
+            r.width = widths[0].unwrap_or(*first) * 1e6;
+            r.layer_width = widths.iter().enumerate().filter_map(|(l, w)| w.map(|w| (l, w * 1e6))).collect();
+            priority.get(&c).copied().map(|p| priority.insert(classes.len(), p));
+            if let Some(g) = gap {
+                gaps.insert(classes.len(), (g * 1e6).round() as u64);
+            }
+            class_of[id] = classes.len();
+            class_via.push(class_via[c].clone());
+            classes.push(r);
+            if cost[id].is_empty() {
+                cost[id] = vec![100; nl];
+            }
+            // Without a plane beside it a track has no steady impedance.
+            (0..nl).filter(|l| widths[*l].is_none()).for_each(|l| cost[id][l] *= 3);
+        }
+        let mut n = n;
+        // The width is the impedance's now, and doesn't grow for a current.
+        tuned.iter().filter(|t| t.widths.iter().any(|w| w.is_some())).for_each(|t| n.nets[t.net].want.clear());
+        for (e, c) in n.nets.iter_mut().zip(cost) {
+            if c.iter().any(|c| *c != 100) {
+                e.price = c;
+            }
+        }
         used = vec![false; classes.len()];
         (1..=net_names.len()).for_each(|n| used[class_of[n]] = true);
         needs = Some(n);
@@ -1441,6 +1486,25 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
     }
     let least_clr = least(&|c| c.clearance);
     let (pitch, gx, gy) = choose_grid(&marks, least(&|c| c.width) + least_clr, o.pitch, edge, step);
+    // The two tracks of a pair lie a whole number of cells apart: the width for the gap that this gives.
+    let mut same: Vec<(f64, f64, f64, Vec<Option<(f64, f64)>>)> = Vec::new();
+    for t in &tuned {
+        let (Some(g), true) = (t.gap, t.widths.iter().any(|w| w.is_some())) else { continue };
+        let on = match same.iter().find(|s| (s.0, s.1, s.2) == (t.ohms, g, t.near)) {
+            Some(s) => s.3.clone(),
+            None => t.stack.pair_on_grid(t.ohms, g, pitch as f64 / 1e6),
+        };
+        let c = class_of[t.net];
+        classes[c].layer_width = on.iter().enumerate().filter_map(|(l, w)| w.map(|w| (l, w.0 * 1e6))).collect();
+        if let Some(w) = on.iter().flatten().next() {
+            classes[c].width = on[0].unwrap_or(*w).0 * 1e6;
+        }
+        // The router rounds width and gap to whole cells: halfway between the layers' gaps suits each.
+        let all: Vec<f64> = on.iter().enumerate().filter(|(l, _)| !plane_layers.contains(l)).filter_map(|(_, w)| w.map(|w| w.1)).collect();
+        let (low, high) = all.iter().fold((f64::MAX, 0.0f64), |a, g| (a.0.min(*g), a.1.max(*g)));
+        gaps.insert(c, if all.is_empty() { 0 } else { ((low + high) / 2.0 * 1e6).floor() as u64 });
+        same.push((t.ohms, g, t.near, on));
+    }
     let mut s = String::from("swiftroute-board 1\n");
     let file = from.rsplit('/').next().unwrap_or(from);
     let _ = writeln!(s, "# from {}", safe(file));
@@ -1453,7 +1517,6 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
     if let Some(w) = o.neck {
         let _ = writeln!(s, "#neck {}", w);
     }
-    let layer_names: Vec<String> = names.iter().map(|n| safe(n)).collect();
     for k in 0..nl {
         let _ = writeln!(s, "layer {} {}{}", layer_names[k], dirs[k], if plane_layers.contains(&k) { " plane" } else { "" });
     }
@@ -1499,6 +1562,11 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
         if nl > 1 {
             let _ = writeln!(s, "gaps {}", row(&x.gaps));
         }
+        if let Some(t) = tuned.first() {
+            let _ = writeln!(s, "#er {}\n#mask {} {}", t.stack.er.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(" "), (t.stack.mask.0 * 1e6).round(), t.stack.mask.1);
+            t.stack.planes.iter().for_each(|k| { let _ = writeln!(s, "#plane {}", layer_names[*k]); });
+            t.stack.beside.iter().for_each(|b| { let _ = writeln!(s, "#beside {} {}", layer_names[b.0], (b.1 * 1e6).round()); });
+        }
         let _ = writeln!(s, "height {}", list(&n.height));
         for (a, b, d) in &n.near {
             let _ = writeln!(s, "near {} {} {}", a, b, d);
@@ -1518,7 +1586,7 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
         }
     }
     let mut paired = vec![false; net_names.len() + 1];
-    let mut named: Vec<(usize, usize)> = extra.as_ref().map(|x| x.pairs.iter().filter(|p| p.gap.is_some()).map(|p| (p.nets.0 - 1, p.nets.1 - 1)).collect()).unwrap_or_default();
+    let mut named: Vec<(usize, usize)> = extra.as_ref().map(|x| x.pairs.iter().filter(|p| p.gap.is_some() || p.ohms.is_some()).map(|p| (p.nets.0 - 1, p.nets.1 - 1)).collect()).unwrap_or_default();
     for p in net.all("pair") {
         for ns in p.all("nets") {
             if let (Some(a), Some(b)) = (ns.at(1).and_then(|a| net_ids.get(a)), ns.at(2).and_then(|b| net_ids.get(b))) {
@@ -1714,6 +1782,11 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
                     if nl > 2 { format!(", {} mm on {}", text::mm(e.want[1] as i64), names[1]) } else { String::new() },
                     if poured[id] { String::from(" (poured: the pour has to carry it)") } else { format!(", {} via{} side by side", e.elec.map_or(1, |e| e.3), if e.elec.map_or(1, |e| e.3) == 1 { "" } else { "s" }) });
             }
+            for t in tuned.iter().filter(|t| t.widths.iter().any(|w| w.is_some())) {
+                let c = &classes[class_of[t.net]];
+                let _ = writeln!(out, "  {}: {} ohm{} takes {}", shown[t.net - 1], t.ohms, if t.gap.is_some() { " with its partner" } else { "" },
+                    c.layer_width.iter().filter(|w| !plane_layers.contains(&w.0)).map(|w| format!("{} mm on {}", text::mm(even(w.1) as i64), names[w.0])).collect::<Vec<_>>().join(", "));
+            }
             x.notes.iter().cloned().chain(x.unfilled()).for_each(|n| notes.push(n));
         }
         _ => {
@@ -1724,6 +1797,16 @@ fn convert(pcb: &Node, from: &str, to: &str, o: &Options) -> Result<String, Stri
         let _ = writeln!(out, "note: {}", n);
     }
     Ok(out)
+}
+
+/// A net with an impedance: its ohms, the gap to its partner, the distance of ground poured around it, in mm.
+struct Tuned {
+    net: usize,
+    ohms: f64,
+    gap: Option<f64>,
+    near: f64,
+    widths: Vec<Option<f64>>,
+    stack: crate::ohms::Stack,
 }
 
 /// Track widths are halved, so they must be even; the odd nm goes to the wider side.

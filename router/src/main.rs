@@ -17,6 +17,7 @@ mod export;
 mod extra;
 mod grid;
 mod hints;
+mod ohms;
 mod plot;
 mod route;
 mod state;
@@ -65,6 +66,9 @@ Any PCB program that writes Specctra DSN and reads SES (docs/DSN.md):
   swiftroute extra BOARD.dsn [OUT.json]      a form for what DSN can't say: currents, noise, holes, layer
               stack, equal lengths. Fill it in (docs/EXTRA.md) and give it back with --extra
   swiftroute ses BOARD.wb ROUTES.wr [OUT.ses]      after changing routes with `swiftroute edit`
+
+  swiftroute ohms BOARD.wb 50 90/0.15    track widths for 50 ohm, and for a 90 ohm pair 0.15 mm apart, per layer;
+              0.2@LAYER and 0.2/0.15@LAYER ask what a width gives. Reads the board from stdin for -
 
   swiftroute docs [PAGE]                 the manual: guide, desk, pause, commands, ...
   swiftroute --version
@@ -1196,6 +1200,21 @@ fn main_inner(args: Vec<String>) -> Result<i32, String> {
             return Err(format!("no page `{}`; `swiftroute docs` lists them", name));
         };
         print!("{}", d.2);
+        return Ok(DONE);
+    }
+    if text::same(&cmd, "ohms") {
+        if o.words.len() < 3 {
+            return Err(String::from("ohms needs a board and what to work out: swiftroute ohms BOARD.wb 50 90/0.15"));
+        }
+        let text = if o.words[1] == "-" {
+            std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?
+        } else {
+            std::fs::read_to_string(&o.words[1]).map_err(|e| format!("cannot read `{}`: {}", o.words[1], e))?
+        };
+        let s = ohms::Stack::read(&text)?;
+        for q in &o.words[2..] {
+            print!("{}", s.answer(q)?);
+        }
         return Ok(DONE);
     }
     if text::same(&cmd, "extra") {
