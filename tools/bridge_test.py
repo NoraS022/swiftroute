@@ -165,11 +165,13 @@ def rules():
 # a comment
 (rule "thin inside" (layer inner) (condition "A.NetClass == 'A'") (constraint track_width (min 0.1mm) (max 0.12mm)))
 (rule wide (condition "A.NetClass == 'B'") (constraint clearance (min 20mil)))
-(rule "near U1" (condition "A.memberOfFootprint('U1')") (constraint clearance (min 0.1mm)))""")
+(rule "near U1" (condition "A.memberOfFootprint('U1')") (constraint clearance (min 0.1mm)))
+(rule holes (layer outer) (condition "A.Net != B.Net") (constraint hole_to_hole (min 0.5mm)))
+(rule "holes of one net" (condition "A.Net == B.Net") (constraint hole_to_hole (min 0.25mm)))""")
         c = bridge.project_classes(f)[0]
         got = [(c[n].GetTrackWidth(), c[n].GetClearance(), c[n].GetViaDiameter()) for n in "AB"]
         return got == [(180_000, 110_000, 600_000), (180_000, 300_000, 600_000)] and bridge.custom_rules(f, ["F.Cu", "In1.Cu", "B.Cu"], list(c)) == (
-            {"A": {1: (100_000, 120_000, None)}}, {"B": 508_000}, ["near U1"])
+            {"A": {1: (100_000, 120_000, None)}}, {"B": 508_000}, ["near U1"], 500_000)
 
 
 def main():

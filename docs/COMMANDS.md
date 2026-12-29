@@ -27,7 +27,7 @@ A net whose pads lie on separate boards in one file is routed on each of them. I
 ## Routing
 
 ```
-swiftroute route BOARD.wb|BOARD.dsn [--out DIR] [--hints FILE] [--pause stuck|always|never] [--tries N] [--again N] [--set KEY=N]...
+swiftroute route BOARD.wb|BOARD.dsn [--out DIR] [--hints FILE] [--pause stuck|always|never] [--time S] [--pitch MM] [--tries N] [--again N] [--set KEY=N]...
 swiftroute resume STATE.ws [--out DIR] [--hints FILE] [--pause ...] [--set KEY=N]...
 swiftroute candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hints FILE]
 ```
@@ -37,6 +37,8 @@ swiftroute candidates BOARD.wb|STATE.ws [--out DIR] [--tries N] [--keep K] [--hi
 | `--out DIR` | where the results go | `out` |
 | `--pause` | when to stop and ask: `stuck`, `always` or `never` | `stuck` |
 | `--hints FILE` | hints for the router ([FORMATS.md](FORMATS.md#hints)) | none |
+| `--time S` | stop after about S seconds with the best result so far. Each stage gets a share of the time, so give what you can spare at once. With it, two runs may differ. The first pass is always finished: allow half a minute for a board of 400 nets | no limit |
+| `--pitch MM` | another grid pitch than the board file's; stays on it | the file's |
 | `--again N` | while nets are left open, up to N more runs one after another, each on another seed or grid; keeps the best. Not with `--tries`, a pause, or hints that name places | 3 for `route` |
 | `--tries N` | N seeds at once, one thread and one share of memory each; keeps the best | 1 for `route` |
 | `--keep K` | most candidates to keep | 3 |

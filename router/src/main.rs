@@ -44,6 +44,8 @@ use std::time::Instant;
 const HELP: &str = "SwiftRoute: a small PCB router for agents, with a separate checker.
 
   swiftroute route BOARD.wb [--out DIR] [--hints FILE] [--pause stuck|always|never] [--set KEY=N]...
+                   [--time S]      stop after about S seconds with the best there is; the stages share the time
+                   [--pitch MM]    another grid than the board file's
                    [--tries N]     N seeds at once on N threads; keeps the best
                    [--again N]     while nets are left open, up to N more runs, on another seed or grid
                                    (default 3); not with --tries, a pause, or hints that name places
@@ -103,6 +105,10 @@ struct Options {
     again: usize,
     /// The pitch was asked for: stay on it.
     own_pitch: bool,
+    /// Another pitch than the board file's.
+    pitch: Option<u64>,
+    /// Seconds that `route` may take.
+    time: Option<u64>,
     keep: usize,
     layer: Option<String>,
     boxed: Option<(String, String)>,
@@ -119,6 +125,8 @@ fn options(args: &Vec<String>) -> Result<Options, String> {
         tries: 0,
         again: 3,
         own_pitch: false,
+        pitch: None,
+        time: None,
         keep: 3,
         layer: None,
         boxed: None,
@@ -165,6 +173,16 @@ fn options(args: &Vec<String>) -> Result<Options, String> {
         } else if text::is(a, "--again") {
             o.again = text::nat(next(k)?.as_bytes())? as usize;
             k += 2;
+        } else if text::is(a, "--time") {
+            o.time = Some(text::nat(next(k)?.as_bytes())?.clamp(1, 1_000_000));
+            k += 2;
+        } else if text::is(a, "--pitch") {
+            let p = text::parse_mm(next(k)?.as_bytes())?;
+            if p < 10_000 || p % 2 != 0 {
+                return Err(String::from("--pitch wants millimetres, such as 0.1"));
+            }
+            (o.pitch, o.own_pitch) = (Some(p as u64), true);
+            k += 2;
         } else if text::is(a, "--keep") {
             o.keep = text::nat(next(k)?.as_bytes())? as usize;
             k += 2;
@@ -185,6 +203,13 @@ fn options(args: &Vec<String>) -> Result<Options, String> {
         }
     }
     Ok(o)
+}
+
+impl Options {
+    /// When the time asked for with `--time` is over, less a little to check and write the result.
+    fn end(&self) -> Option<Instant> {
+        self.time.map(|t| Instant::now() + std::time::Duration::from_millis(t * 950))
+    }
 }
 
 fn ends_with(s: &str, tail: &str) -> bool {
@@ -248,8 +273,11 @@ fn start(b: board::Board, p: Params, h: Hints) -> Router {
 fn narrow(r: &mut Router, p: &Params) -> Option<String> {
     let plain = r.b.clone();
     let mut b = plain.clone();
+    let before = (r.snapshot(), std::mem::take(&mut r.hist), r.iter, r.best, r.since_best);
+    let (now, until) = (r.p.pres, r.until);
     let nets: Vec<(usize, u32)> = r.squeezed().into_iter().filter(|n| b.narrow(*n)).map(|n| (n, r.count_parts(n))).collect();
     if nets.is_empty() {
+        r.hist = before.1;
         return None;
     }
     // Hints name cells of this grid.
@@ -261,6 +289,9 @@ fn narrow(r: &mut Router, p: &Params) -> Option<String> {
     if !plain.own_grid && r.hints.kept.is_empty() && half % 2 == 0 && b.fine_enough(half) {
         pitches.insert(0, half);
     }
+    // A few nets are not worth a grid on which every round takes long.
+    let few = nets.len() * 30 < r.nets.len();
+    pitches.retain(|q| b.cells(*q) <= if few { HUGE / 2 } else { HUGE });
     pitches.insert(0, plain.pitch);
     let board = |r: &mut Router, pitch: u64, nets: &mut dyn Iterator<Item = usize>| {
         let mut b = plain.clone();
@@ -290,6 +321,10 @@ fn narrow(r: &mut Router, p: &Params) -> Option<String> {
         nets.iter().for_each(|(n, _)| { r.count_parts(*n); });
     }
     if good.is_empty() {
+        // The same board as before: its first round still holds.
+        r.restore(before.0);
+        (r.hist, r.iter, r.best, r.since_best) = (before.1, before.2, before.3, before.4);
+        (r.p.pres, r.until) = (now, until);
         return None;
     }
     let names: Vec<&str> = good.iter().map(|n| r.b.nets[*n].name.as_str()).collect();
@@ -396,7 +431,10 @@ fn lap(clock: &mut Instant, times: &mut Vec<(String, u64)>, name: &str) {
 /// Negotiates, legalises, has the checker judge the result, and tunes lengths. Returns early with
 /// PAUSED when negotiation stalls and an agent should look.
 /// `early` gets the board once it is routed, before the passes that only make it better.
-fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String, early: &dyn Fn(&Router, &Vec<String>)) -> Outcome {
+/// With an `end`, each stage gets a share of the time until then.
+fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String, early: &dyn Fn(&Router, &Vec<String>), end: Option<Instant>) -> Outcome {
+    let begin = Instant::now();
+    let stage = |percent: u32| end.map(|e| begin + e.saturating_duration_since(begin) * percent / 100);
     let mut order = r.order();
     let budget = r.iter + r.p.max_iters;
     let mut report = Vec::new();
@@ -415,7 +453,8 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
         let before = r.p.clone();
         let mut asked = false;
         loop {
-            if r.iter >= budget {
+            r.until = stage(45);
+            if r.iter >= budget || r.iter > 0 && r.late() {
                 break;
             }
             let mut bad = r.iterate(&order);
@@ -428,6 +467,7 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
                 if r.iter == 0 {
                     order = r.order();
                     r.best = usize::MAX;
+                    r.until = stage(45);
                     (snap, snap_bad, snap_iter) = (None, usize::MAX, 0);
                     bad = r.iterate(&order);
                 }
@@ -474,14 +514,17 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
     let mut cut = r.legalize(&order);
     report.append(&mut cut);
     lap(&mut clock, &mut times, "legalise");
+    r.until = stage(60);
     let mut fixed = r.repair(&order);
     report.append(&mut fixed);
     lap(&mut clock, &mut times, "repair");
+    r.until = stage(80);
     let mut ripped = r.rip_repair(&order, r.p.rip_rounds, r.p.rip_victims as usize);
     report.append(&mut ripped);
     lap(&mut clock, &mut times, "rip-up");
     let mut pruned = r.prune(&order);
     report.append(&mut pruned);
+    r.until = stage(85);
     let mut trimmed = r.trim_vias(&order, r.p.via_trim, 3);
     report.append(&mut trimmed);
     lap(&mut clock, &mut times, "trim");
@@ -489,6 +532,7 @@ fn run(r: &mut Router, pause: Pause, problems: &mut Vec<usize>, why: &mut String
     report.append(&mut paired);
     lap(&mut clock, &mut times, "pair");
     early(r, &report);
+    r.until = stage(95);
     let mut shaken = r.shake(&order, r.p.via_trim, r.p.shake, r.p.shake_victims as usize);
     report.append(&mut shaken);
     let mut pruned = r.prune(&order);
@@ -670,7 +714,7 @@ fn write_outputs(r: &Router, out: &Outcome, dir: &str, problems: &Vec<usize>, wh
 fn finish(r: &mut Router, o: &Options) -> Result<i32, String> {
     let mut problems = Vec::new();
     let mut why = String::new();
-    let out = run(r, o.pause, &mut problems, &mut why, &|_, _| {});
+    let out = run(r, o.pause, &mut problems, &mut why, &|_, _| {}, o.end());
     conclude(r, out, &problems, &why, o)
 }
 
@@ -685,6 +729,9 @@ fn names_cells(hints: &Option<String>) -> Result<bool, String> {
 
 /// How many connections a run may lack for another seed to be the better bet than another grid.
 const NEAR: u64 = 3;
+
+/// Grid cells from which on `route` prefers a coarser grid.
+const HUGE: u64 = 6_000_000;
 
 /// Routes a board, and as long as nets are left open tries it again, `--again` times at most. A run that
 /// lacks a few connections was unlucky: another seed often finds the way. One that lacks more may be on
@@ -701,20 +748,30 @@ fn route_again(o: &Options) -> Result<i32, String> {
             let _ = write_outputs(r, &Outcome { code: PARTIAL, verdict, report, hopeless: false }, &o.out, &Vec::new(), "");
         }
     };
-    let attempt = |pitch: Option<u64>, more: u64| -> Result<(Router, Outcome, Vec<usize>, String), String> {
+    let (begin, end) = (Instant::now(), o.end());
+    let attempt = |pitch: Option<u64>, more: u64, first: bool| -> Result<(Router, Outcome, Vec<usize>, String), String> {
         let mut r = fresh(&o.words[1], &o.hints, &o.sets, pitch)?;
+        // On a huge grid a round takes so long that few fit in. Pins off a coarser one get their own ways out,
+        // so start there; the finer ones stay for later runs.
+        if first && pitch.is_none() && r.b.cells(r.b.pitch) > HUGE && !names_cells(&o.hints)? {
+            if let Some(p) = r.b.other_pitches().into_iter().max().filter(|p| *p * 2 >= r.b.pitch * 3) {
+                r = fresh(&o.words[1], &o.hints, &o.sets, Some(p))?;
+                r.b.own_grid = false;
+            }
+        }
         r.p.seed += more;
         r.b.own_grid = r.b.own_grid || o.own_pitch;
         let mut problems = Vec::new();
         let mut why = String::new();
-        let out = if pitch.is_none() {
-            run(&mut r, o.pause, &mut problems, &mut why, &save)
+        let out = if first {
+            run(&mut r, o.pause, &mut problems, &mut why, &save, end)
         } else {
-            run(&mut r, o.pause, &mut problems, &mut why, &|_, _| {})
+            run(&mut r, o.pause, &mut problems, &mut why, &|_, _| {}, end)
         };
         Ok((r, out, problems, why))
     };
-    let mut best = attempt(None, 0)?;
+    let mut best = attempt(o.pitch, 0, true)?;
+    let took = begin.elapsed();
     if best.1.code == PARTIAL && o.again > 0 && !best.1.hopeless && !names_cells(&o.hints)? {
         let line = |x: &(Router, Outcome, Vec<usize>, String)| {
             let s = score(&x.0, &x.1);
@@ -726,6 +783,10 @@ fn route_again(o: &Options) -> Result<i32, String> {
         let mut seeds = if o.sets.iter().any(|s| text::same(&s.0, "seed")) { 0 } else { o.again as u64 };
         let mut more = 0;
         for _ in 0..o.again {
+            // Another run is worth it only if it gets about as long as the first.
+            if end.is_some_and(|e| e.saturating_duration_since(Instant::now()) < took * 3 / 4) {
+                break;
+            }
             let near = score(&best.0, &best.1).1 <= NEAR;
             let (pitch, seed) = if seeds > 0 && (near || grids.is_empty()) {
                 seeds -= 1;
@@ -739,7 +800,7 @@ fn route_again(o: &Options) -> Result<i32, String> {
             // On disk first: a run that is stopped must not cost the result there is.
             write_outputs(&best.0, &best.1, &o.out, &best.2, &best.3)?;
             best.0.shrink();
-            let next = attempt(Some(pitch), seed)?;
+            let next = attempt(Some(pitch), seed, false)?;
             lines.push(line(&next));
             if score(&next.0, &next.1) < score(&best.0, &best.1) {
                 best = next;
@@ -794,12 +855,12 @@ fn route_tries(o: &Options) -> Result<i32, String> {
         let hints = o.hints.clone();
         let mut sets = o.sets.clone();
         sets.push((String::from("seed"), base + k as u64));
-        let pause = o.pause;
+        let (pause, pitch, end) = (o.pause, o.pitch, o.end());
         handles.push(std::thread::spawn(move || -> Result<(Router, Outcome, Vec<usize>, String), String> {
-            let mut r = fresh(&path, &hints, &sets, None)?;
+            let mut r = fresh(&path, &hints, &sets, pitch)?;
             let mut problems = Vec::new();
             let mut why = String::new();
-            let out = run(&mut r, pause, &mut problems, &mut why, &|_, _| {});
+            let out = run(&mut r, pause, &mut problems, &mut why, &|_, _| {}, end);
             Ok((r, out, problems, why))
         }));
         k += 1;
@@ -938,7 +999,7 @@ fn candidates(o: &Options) -> Result<i32, String> {
         r.p.dir_mode = dir;
         let mut problems = Vec::new();
         let mut why = String::new();
-        let out = run(&mut r, Pause::Never, &mut problems, &mut why, &|_, _| {});
+        let out = run(&mut r, Pause::Never, &mut problems, &mut why, &|_, _| {}, None);
         let mut unrouted = 0;
         let mut n = 1;
         while n < r.nets.len() {
@@ -1175,12 +1236,15 @@ fn main_inner(args: Vec<String>) -> Result<i32, String> {
         if o.words.len() < 2 {
             return Err(String::from("route needs a board file"));
         }
+        if let Some(w) = o.words.iter().find(|w| w.starts_with("--")) {
+            return Err(format!("route has no option `{}`; see `swiftroute help`", w));
+        }
         if design {
             make_dir(&o.out)?;
             let to = path(&o.out, "board.wb");
             print!("{}", dsn::import(&o.words[1], &to, &from)?);
             o.words[1] = to;
-            o.own_pitch = from.pitch.is_some();
+            o.own_pitch |= from.pitch.is_some();
         }
         if o.tries > 1 {
             return route_tries(&o);

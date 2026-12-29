@@ -286,7 +286,8 @@ def write_mask(o, board, layers, pads, ids, clr, lx, ly, step):
             continue
         k = layers.index(copper)
         here = [p for p in pads if p.IsOnLayer(copper)]
-        for g in shapes:
+        # A pad may be nothing but an opening, as some test points are.
+        for g in shapes + [p for p in board.GetPads() if not p.IsOnLayer(copper)]:
             if not g.IsOnLayer(mask) or not hasattr(g, "TransformShapeToPolygon"):
                 continue
             poly = pcbnew.SHAPE_POLY_SET()
@@ -555,12 +556,12 @@ class ProjectClass:
 
 def custom_rules(board_path, layers, class_names):
     """What the board's .kicad_dru says about whole net classes: ({class: {layer index: (least, most, best)
-    track width}}, {class: least clearance}, names of the rules left out). KiCad applies the last rule that
-    fits. Rules about parts, areas or pairs of things are left out: the routed board's DRC still sees them."""
+    track width}}, {class: least clearance}, names of the rules left out, least distance between holes or 0).
+    KiCad applies the last rule that fits. Rules about parts, areas or pairs of things are left out: the routed board's DRC still sees them."""
     path = os.path.splitext(board_path)[0] + ".kicad_dru"
-    widths, clears, left = {}, {}, []
+    widths, clears, left, holes = {}, {}, [], 0
     if not os.path.exists(path):
-        return widths, clears, left
+        return widths, clears, left, holes
     text = re.sub(r"(?m)^\s*#.*$", "", open(path).read())
     tokens = re.findall(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()"]+', text)
     stack = [[]]
@@ -598,9 +599,12 @@ def custom_rules(board_path, layers, class_names):
             elif known and c[0] == "clearance" and v.get("min") and not on:
                 for n in [named[1]] if named else class_names:
                     clears[n] = v["min"]
-            elif c[0] in ("track_width", "clearance", "hole_clearance", "edge_clearance", "via_diameter", "annular_width", "hole_size", "disallow", "diff_pair_gap", "length", "skew"):
+            elif c[0] == "hole_to_hole" and v.get("min") and re.fullmatch(r"\s*(A\.Net(Name|Code)?\s*[!=]=\s*B\.Net(Name|Code)?\s*)?", cond or ""):
+                # One distance has to do for holes of one net and of two.
+                holes = max(holes, v["min"])
+            elif c[0] in ("track_width", "hole_to_hole", "clearance", "hole_clearance", "edge_clearance", "via_diameter", "annular_width", "hole_size", "disallow", "diff_pair_gap", "length", "skew"):
                 left.append(rule[1])
-    return widths, clears, sorted(set(left))
+    return widths, clears, sorted(set(left)), holes
 
 
 def project_classes(board_path):
@@ -797,7 +801,7 @@ def export(args):
             used.setdefault(cname, (kclasses[cname], kclasses[cname].GetTrackWidth(), cname))
             net_class[n] = cname
 
-    own_widths, own_clears, left_out = custom_rules(args.board, names, list(kclasses))
+    own_widths, own_clears, left_out, own_holes = custom_rules(args.board, names, list(kclasses))
     if left_out:
         print(f"custom rules not used, check them with KiCad's DRC: {', '.join(left_out)}", flush=True)
 
@@ -821,7 +825,7 @@ def export(args):
     o.add("area", edge_clr, edge_clr, W - edge_clr, H - edge_clr)
     o.add("pitch", pitch)
     o.add("grid", gx, gy)
-    o.add("hole_clearance", hole_clr)
+    o.add("hole_clearance", max(hole_clr, own_holes))
     neck = args.neck or project_setting(args.board, "rules", "min_track_width") or 0.127
     # As a comment, so that programs built before this line existed still read the file.
     o.add("#neck", int(round(neck * NM)))

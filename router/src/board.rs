@@ -134,11 +134,15 @@ impl Board {
         self.pitch = pitch;
     }
 
+    /// How many cells a grid of pitch p has.
+    pub fn cells(&self, p: u64) -> u64 {
+        (self.area.x1 - self.area.x0) / p.max(1) * ((self.area.y1 - self.area.y0) / p.max(1)) * self.layers.len() as u64
+    }
+
     /// Whether a grid this fine is still sensible: a board shouldn't need gigabytes for a second try.
     pub fn fine_enough(&self, p: u64) -> bool {
-        let cells = (self.area.x1 - self.area.x0) / p.max(1) * ((self.area.y1 - self.area.y0) / p.max(1)) * self.layers.len() as u64;
         // The router's maps take about this much a cell.
-        p >= 50_000 && cells * (40 + 36 * self.classes.len() as u64) <= 1_000_000_000
+        p >= 50_000 && self.cells(p) * (40 + 36 * self.classes.len() as u64) <= 1_000_000_000
     }
 
     /// Other pitches worth a try when nets are left open: the ones on which the tightest tracks run side

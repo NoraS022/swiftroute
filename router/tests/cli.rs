@@ -185,3 +185,29 @@ fn a_net_narrows_to_get_through_a_slot() {
         assert_eq!(swiftroute(&dir, &["resume", &format!("{name}/state.ws"), "--out", "again", "--pause", "never"]).status.code(), Some(0));
     }
 }
+
+/// `--time` ends a run in time, with a checked result; what `route` doesn't know, it refuses.
+#[test]
+fn stops_in_time_and_refuses_unknown_options() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("time");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // More nets across than the middle has room for: without a limit it tries for long.
+    let mut b = String::from("swiftroute-board 1\narea 0 0 40000000 40000000\npitch 200000\ngrid 0 0\nhole_clearance 250000\nlayer F.Cu h\nlayer B.Cu v\n\
+        class Default width 250000 clearance 150000 via 600000 300000 gap 200000 priority 0\nkeepout 3 20000000 10000000 300000 9000000\nkeepout 3 20000000 31500000 300000 8500000\n");
+    for n in 1..=60 {
+        b += &format!("net {n} N{n} Default\n");
+    }
+    for n in 1..=60u64 {
+        b += &format!("pad {n} 1 {} {}000000 300000 200000 0 150000\n", 2_000_000 + n % 4 * 2_000_000, 4 + n / 2);
+        b += &format!("pad {n} 1 {} {}000000 300000 200000 0 150000\n", 38_000_000 - n % 4 * 2_000_000, 34 - n / 2);
+    }
+    std::fs::write(dir.join("b.wb"), b).unwrap();
+    let begin = std::time::Instant::now();
+    let o = swiftroute(&dir, &["route", "b.wb", "--out", "o", "--pause", "never", "--time", "2"]);
+    assert!(begin.elapsed().as_secs() < 10, "{:?}", begin.elapsed());
+    assert_eq!(o.status.code(), Some(4), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(swiftroute(&dir, &["check", "o/state.ws"]).status.code(), Some(0));
+    let o = swiftroute(&dir, &["route", "b.wb", "--tme", "2"]);
+    assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains("--tme"));
+}

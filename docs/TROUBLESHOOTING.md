@@ -17,7 +17,7 @@
 | `narrowed N nets` in the report | Fixed copper or the board's edge left them no way through at their class's width, so all of their track has the project's minimum width. If one of them carries real current, put it in the electrical spec: it then keeps its width and stays open instead. |
 | The same nets fail with every seed | Usually placement. Look at them with `swiftroute look --net`, then move a part or swap two pins. |
 | Many nets fail on a 4-layer board with two planes | There may be too few layers for signals. See the table of planes in [GUIDE.md](GUIDE.md#1-tell-it-what-the-board-needs). |
-| It takes minutes | Expected above about 100 nets. For a quick, weaker look: `--set iters=40 --set pres_growth=150 --set stall=8`. |
+| It takes minutes | Expected above about 100 nets. If you can't wait, say so with `--time 120` rather than stopping it: it then keeps time to clean up and check. For a quick, weaker look: `--set iters=40 --set pres_growth=150 --set stall=8`. |
 | It runs out of memory with `--tries` | Each try needs its own share. Run the seeds one after another with `--set seed=N`. |
 | A hint did nothing | A net that is already routed stays: add `rip NET`. Refused hints are listed in the next `ask.md`, so use `--pause always` to see them. |
 | Exit status 2, or `NOT CLEAN` | The checker refused the copper. That is a bug in SwiftRoute: keep the files and report it. |

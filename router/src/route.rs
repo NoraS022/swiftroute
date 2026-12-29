@@ -173,6 +173,8 @@ pub struct Router {
     roots_tried: usize,
     /// Cells that the searches have looked at so far: work, counted so that it is the same on every machine.
     pub work: u64,
+    /// When the present stage of a run with `--time` is over.
+    pub until: Option<std::time::Instant>,
     pub p: Params,
     pub hints: Hints,
     pub iter: u32,
@@ -412,6 +414,65 @@ fn absdiff(a: usize, b: usize) -> u64 {
     if a < b { (b - a) as u64 } else { (a - b) as u64 }
 }
 
+/// Which wires of a net without locked ones touch each other, its roots and its pads: says fast what a cut
+/// leaves joined, as `still_joined` and `pads_reached` do.
+struct Links {
+    /// Wires through one cell, for each cell that several share.
+    spots: Vec<Vec<u32>>,
+    /// The spots on each wire.
+    on: Vec<Vec<u32>>,
+    /// Wires that touch a root pad.
+    first: Vec<u32>,
+    /// The wires at each pad that isn't joined without any.
+    pads: Vec<Vec<u32>>,
+    free: usize,
+}
+
+impl Links {
+    fn new(r: &Router, net: usize) -> Links {
+        let n = &r.nets[net];
+        let mut at: Vec<(u32, u32)> = n.wires.iter().enumerate().flat_map(|(k, w)| w.iter().map(move |c| (*c, k as u32))).collect();
+        at.sort_unstable();
+        at.dedup();
+        let through = |c: u32| at[at.partition_point(|x| x.0 < c)..].iter().take_while(move |x| x.0 == c).map(|x| x.1);
+        let mut on = vec![Vec::new(); n.wires.len()];
+        let mut spots: Vec<Vec<u32>> = Vec::new();
+        for group in at.chunk_by(|x, y| x.0 == y.0).filter(|g| g.len() > 1) {
+            group.iter().for_each(|x| on[x.1 as usize].push(spots.len() as u32));
+            spots.push(group.iter().map(|x| x.1).collect());
+        }
+        let roots = r.roots(net);
+        let mut ground: Vec<u32> = (0..roots.len()).filter(|k| roots[*k]).flat_map(|k| r.access[n.terms[k]].cells.iter().copied()).collect();
+        ground.sort_unstable();
+        let first = ground.iter().flat_map(|c| through(*c)).collect();
+        let joined = |k: usize| roots[k] || r.access[n.terms[k]].cells.iter().any(|c| has(&ground, *c));
+        let pads: Vec<Vec<u32>> = (0..roots.len()).filter(|k| !joined(*k)).map(|k| r.access[n.terms[k]].cells.iter().flat_map(|c| through(*c)).collect()).collect();
+        Links { spots, on, first, free: roots.len() - pads.len(), pads }
+    }
+
+    fn joined(&self, gone: &[bool]) -> Vec<bool> {
+        let mut keep = vec![false; self.on.len()];
+        let mut met = vec![false; self.spots.len()];
+        let mut todo = self.first.clone();
+        while let Some(k) = todo.pop() {
+            let k = k as usize;
+            if gone[k] || std::mem::replace(&mut keep[k], true) {
+                continue;
+            }
+            for &s in &self.on[k] {
+                if !std::mem::replace(&mut met[s as usize], true) {
+                    todo.extend(&self.spots[s as usize]);
+                }
+            }
+        }
+        keep
+    }
+
+    fn pads_reached(&self, keep: &[bool]) -> usize {
+        self.free + self.pads.iter().filter(|p| p.iter().any(|k| keep[*k as usize])).count()
+    }
+}
+
 impl Router {
     pub fn new(b: Board, p: Params, hints: Hints) -> Router {
         let g = Grid::new(&b);
@@ -469,6 +530,7 @@ impl Router {
             part: vec![0; term_count],
             roots_tried: 0,
             work: 0,
+            until: None,
             p,
             hints,
             iter: 0,
@@ -1707,6 +1769,10 @@ impl Router {
                 }
                 break;
             }
+            // A trial that runs out of time counts as failed: whoever tries puts the old wires back.
+            if (self.hard || self.near_only) && self.late() {
+                return false;
+            }
             if tree.is_empty() && !whole && self.next_root(net) {
                 return self.route_net_inner(net);
             }
@@ -1720,7 +1786,20 @@ impl Router {
             let mut tries = 0;
             let next = if w < waypoints.len() { None } else { spread.next(&done, &skipped) };
             while tries < 8 {
-                let found = self.grow(net, &tree, &targets, next.map(|k| terms[k]), near, full);
+                // A search of the whole board that must fail is dear. Before a net's first one, a flood shows
+                // whether its pads can meet at all.
+                let ask = tries == 0 && !whole && self.parts[net] == Parts::Unknown && self.nets[net].locked.is_empty();
+                let mut found = self.grow(net, &tree, &targets, next.map(|k| terms[k]), near, (!ask).then_some(full));
+                if ask && found.is_none() {
+                    self.clear_own();
+                    if self.find_parts(net) {
+                        return self.route_net_inner(net);
+                    }
+                    for w in &wires {
+                        self.stamp_own_vias(net, w);
+                    }
+                    found = self.grow(net, &tree, &targets, next.map(|k| terms[k]), full, None);
+                }
                 match found {
                     Some(p) => match self.own_drill_clash(net, &p) {
                         Some(bad) => {
@@ -1869,14 +1948,14 @@ impl Router {
 
     /// The next wire of a net, from its tree to a pad: the nearest of `targets`, or from pad `one` back to the
     /// tree if it is given.
-    fn grow(&mut self, net: usize, tree: &Vec<u32>, targets: &Vec<u32>, one: Option<usize>, near: (usize, usize, usize, usize), full: (usize, usize, usize, usize)) -> Option<Vec<u32>> {
+    fn grow(&mut self, net: usize, tree: &Vec<u32>, targets: &Vec<u32>, one: Option<usize>, near: (usize, usize, usize, usize), full: Option<(usize, usize, usize, usize)>) -> Option<Vec<u32>> {
         let from = one.map(|t| self.access[t].cells.clone());
         let (from, to) = match &from {
             Some(cells) => (cells, tree),
             None => (tree, targets),
         };
         let mut path = self.search(net as u32, from, to, near);
-        if path.is_none() && !self.near_only {
+        if let (None, false, Some(full)) = (&path, self.near_only, full) {
             path = self.search(net as u32, from, to, full);
         }
         if let (Some(p), true) = (&mut path, one.is_some()) {
@@ -2123,12 +2202,17 @@ impl Router {
         }
     }
 
+    /// Whether the time for the present stage is up. Never without `--time`.
+    pub fn late(&self) -> bool {
+        self.until.is_some_and(|t| std::time::Instant::now() >= t)
+    }
+
     /// One PathFinder iteration: reroute the nets that clash (all of them on the first pass), then
     /// raise history on the cells still shared and the price of sharing. Returns the clashing nets.
     pub fn iterate(&mut self, order: &Vec<usize>) -> Vec<usize> {
         let first = self.iter == 0;
         for &n in order {
-            if !self.routable(n) {
+            if !self.routable(n) || !first && self.late() {
                 continue;
             }
             let clash = if first { Vec::new() } else { self.clashes(n) };
@@ -2207,31 +2291,21 @@ impl Router {
                 tree.extend(&self.access[self.nets[net].terms[k]].cells);
             }
         }
-        tree.sort_unstable();
+        // Which wires pass through a cell, sorted by cell. From the root's cells on, a wire that shares one is
+        // joined, and brings its own.
+        let mut at: Vec<(u32, u32)> = Vec::new();
+        for (k, w) in wires.iter().enumerate().filter(|w| !gone[w.0]) {
+            at.extend(w.iter().map(|c| (*c, k as u32)));
+        }
+        at.sort_unstable();
         let mut keep = vec![false; wires.len()];
-        let mut grew = true;
-        while grew {
-            grew = false;
-            let mut k = 0;
-            while k < wires.len() {
-                if !keep[k] && !gone[k] {
-                    let mut hit = false;
-                    for &c in &wires[k] {
-                        if has(&tree, c) {
-                            hit = true;
-                            break;
-                        }
-                    }
-                    if hit {
-                        keep[k] = true;
-                        grew = true;
-                        for &c in &wires[k] {
-                            tree.push(c);
-                        }
-                        tree.sort_unstable();
-                    }
+        while let Some(c) = tree.pop() {
+            let from = at.partition_point(|x| x.0 < c);
+            for x in at[from..].iter().take_while(|x| x.0 == c) {
+                let k = x.1 as usize;
+                if !std::mem::replace(&mut keep[k], true) {
+                    tree.extend(&wires[k]);
                 }
-                k += 1;
             }
         }
         keep
@@ -2353,7 +2427,7 @@ impl Router {
             let mut tries = 0;
             let next = spread.next(&done, &skipped);
             while tries < 8 {
-                let found = self.grow(net, &tree, &targets, next.map(|k| terms[k]), near, full);
+                let found = self.grow(net, &tree, &targets, next.map(|k| terms[k]), near, Some(full));
                 match found {
                     Some(p) => match self.own_drill_clash(net, &p) {
                         Some(bad) => {
@@ -2398,7 +2472,7 @@ impl Router {
         let mut report = Vec::new();
         self.hard = true;
         for &n in order {
-            if !self.wants_repair(n) {
+            if !self.wants_repair(n) || self.late() {
                 continue;
             }
             let all = vec![true; self.nets[n].wires.len()];
@@ -2463,7 +2537,7 @@ impl Router {
             round += 1;
             let mut this_round = 0usize;
             for &n in order {
-                if !self.may_trim(n) {
+                if !self.may_trim(n) || self.late() {
                     continue;
                 }
                 let before = self.vias(n).len();
@@ -2692,7 +2766,7 @@ impl Router {
             let quick = round * 3 <= rounds * 2;
             let mut gained = false;
             for &n in order {
-                if !self.may_trim(n) || self.vias(n).is_empty() || self.work >= end {
+                if !self.may_trim(n) || self.vias(n).is_empty() || self.work >= end || self.late() {
                     continue;
                 }
                 tries += 1;
@@ -2929,7 +3003,7 @@ impl Router {
             round += 1;
             let mut gained = false;
             for &n in order {
-                if !self.wants_repair(n) {
+                if !self.wants_repair(n) || self.late() {
                     continue;
                 }
                 let prio = self.b.class_of(n as u32).priority as u64 + self.hints.boost(n as u32);
@@ -3063,23 +3137,38 @@ impl Router {
     pub fn legalize(&mut self, order: &Vec<usize>) -> Vec<String> {
         let mut cut: Vec<usize> = Vec::new();
         let mut report = Vec::new();
+        // Each net's clashing cells and its best cut. Claims only go away here, so no other cell can start to
+        // clash, and the cut holds as long as these cells stay the same.
+        type Key = (u64, u64, u64, u64);
+        let mut known: Vec<Option<(Vec<(u32, bool, bool)>, Key, Vec<bool>)>> = vec![None; self.nets.len()];
+        let mut clean = vec![false; self.nets.len()];
         loop {
             // (priority rank, pads kept, cells cleared, cells lost), the larger the better.
             let mut found = false;
-            let mut best_key = (0u64, 0u64, 0u64, 0u64);
+            let mut best_key: Key = (0, 0, 0, 0);
             let mut best_net = 0usize;
-            let mut best_keep: Vec<bool> = Vec::new();
             for &n in order {
-                if self.nets[n].status != ROUTED || !self.nets[n].locked.is_empty() || self.is_fanout(n) {
+                if clean[n] || self.nets[n].status != ROUTED || !self.nets[n].locked.is_empty() || self.is_fanout(n) {
+                    continue;
+                }
+                let state = |c: u32| (c, self.load(n as u32, c as usize) >= 2, self.via_load(n as u32, c as usize) >= 2);
+                if let Some((_, key, _)) = known[n].as_ref().filter(|x| x.0.iter().all(|c| state(c.0) == *c)) {
+                    if !found || *key > best_key {
+                        (found, best_key, best_net) = (true, *key, n);
+                    }
                     continue;
                 }
                 let mut clash = self.clashes(n);
                 if clash.is_empty() {
+                    clean[n] = true;
                     continue;
                 }
                 clash.sort_unstable();
+                known[n] = None;
                 let prio = self.b.class_of(n as u32).priority as u64 + self.hints.boost(n as u32);
                 let count = self.nets[n].wires.len();
+                let mut mine: Option<(Key, Vec<bool>)> = None;
+                let mut links: Option<Links> = None;
                 let mut k = 0;
                 while k < count {
                     let mut cells = Vec::new();
@@ -3093,8 +3182,9 @@ impl Router {
                     if hits > 0 {
                         let mut gone = vec![false; count];
                         gone[k] = true;
-                        let keep = self.still_joined(n, &gone);
-                        let kept = self.pads_reached(n, &keep) as u64;
+                        let links = links.get_or_insert_with(|| Links::new(self, n));
+                        let keep = links.joined(&gone);
+                        let kept = links.pads_reached(&keep) as u64;
                         let mut lost = 0u64;
                         let mut m = 0;
                         while m < count {
@@ -3105,14 +3195,17 @@ impl Router {
                         }
                         let total = self.nets[n].terms.len() as u64;
                         let key = (1000 - prio.min(999), 1_000_000 - (total - kept.min(total)).min(999_999), hits, lost);
-                        if !found || key > best_key {
-                            found = true;
-                            best_key = key;
-                            best_net = n;
-                            best_keep = keep;
+                        if mine.as_ref().is_none_or(|m| key > m.0) {
+                            mine = Some((key, keep));
                         }
                     }
                     k += 1;
+                }
+                if let Some((key, keep)) = mine {
+                    if !found || key > best_key {
+                        (found, best_key, best_net) = (true, key, n);
+                    }
+                    known[n] = Some((clash.iter().map(|c| state(*c)).collect(), key, keep));
                 }
             }
             if !found {
@@ -3120,7 +3213,7 @@ impl Router {
             }
             {
                 let n = best_net;
-                let keep = std::mem::take(&mut best_keep);
+                let keep = known[n].take().map(|x| x.2).unwrap_or_default();
                 {
                     self.remove_claims(n);
                     let old = std::mem::take(&mut self.nets[n].wires);

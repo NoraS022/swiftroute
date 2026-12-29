@@ -102,7 +102,7 @@ impl Router {
         let end = self.work + WORK;
         for round in 0..rounds {
             for &(a, b) in &pairs {
-                if self.work > end {
+                if self.work > end || self.late() {
                     settled[a] = true;
                     settled[b] = true;
                     continue;
