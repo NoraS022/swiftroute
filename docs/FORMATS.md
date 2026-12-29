@@ -1,6 +1,6 @@
 # SwiftRoute file formats
 
-Every file is line-based text. Words are separated by spaces, and `#` starts a comment. The first line names the format and its version; it says `swiftroute-…`. Files headed `wend-…`, the project's name until 2026-12-23, are read too, and the KiCad bridge still writes that so older programs can read its boards. Lengths are integer nanometres unless a line says mm.
+Every file is line-based text. Words are separated by spaces, and `#` starts a comment. The first line names the format and its version, as in `swiftroute-board 1`. Lengths are integer nanometres unless a line says mm.
 
 | File | Written by | Read by |
 |---|---|---|

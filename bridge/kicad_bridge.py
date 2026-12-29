@@ -879,7 +879,7 @@ def export(args):
         print(f"note: on this {pitch / NM:g} mm grid a pair's slanted parts lie too far apart; --pitch 0.1 or 0.05 keeps it closer to its impedance", flush=True)
 
     o = Out()
-    o.add("wend-board 1")  # the first name; programs from before 2026-12-23 read no other. swiftroute reads both
+    o.add("swiftroute-board 1")
     o.add(f"# from {os.path.basename(args.board)}; pours: {' '.join(sorted(pours)) or '-'}")
     o.add("origin", ox, oy)
     o.add("area", edge_clr, edge_clr, W - edge_clr, H - edge_clr)

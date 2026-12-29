@@ -7,8 +7,8 @@
 - `swiftroute --version`.
 - Impedance: `"ohms"` in the electrical spec sets a net's or a pair's width on each layer, and `swiftroute ohms` works widths out by itself.
 - The license's limits for a large company are 50 people and 10,000,000 USD a year; they were 20 and 2,000,000.
-- Files are headed `swiftroute-...`. Older ones, headed `wend-...`, still work.
-- Fixed: `ask.md` told agents to run `wend resume`, which no longer exists.
+- Files are headed `swiftroute-...`.
+- Fixed: `ask.md` named a command that didn't exist.
 - Differential pairs run side by side with even lengths; faster on large boards, with less memory.
 - A net whose pads lie on separate boards in one file (a split keyboard) is now routed on each of them, instead of on one. No time goes into the links that can't exist: 181 s became 16 s on such a keyboard.
 - A net that can't get through at its class's width, as between the switches of a keyboard, gets the board's minimum track width, on a finer grid if it takes one. The report names such nets. Nets with a current in the electrical spec and differential pairs keep their width.

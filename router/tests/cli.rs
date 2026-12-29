@@ -91,19 +91,6 @@ fn a_pair_runs_side_by_side() {
     assert!(!run("off", &["--set", "pair=0"]).contains("side by side"));
 }
 
-/// Files that say `wend-`, the project's first name, still work.
-#[test]
-fn reads_files_with_the_old_name() {
-    let dir = routed("old");
-    for f in ["tiny.wb", "r/routes.wr", "r/state.ws"] {
-        let s = std::fs::read_to_string(dir.join(f)).unwrap();
-        assert!(s.contains("swiftroute-"), "{}", f);
-        std::fs::write(dir.join(f), s.replace("swiftroute-", "wend-")).unwrap();
-    }
-    assert_eq!(swiftroute(&dir, &["verify", "tiny.wb", "r/routes.wr"]).status.code(), Some(0));
-    assert_eq!(swiftroute(&dir, &["check", "r/state.ws"]).status.code(), Some(0));
-}
-
 /// What `ask.md` tells an agent to run is a command that exists.
 #[test]
 fn a_pause_names_a_command_that_works() {

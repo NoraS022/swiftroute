@@ -1865,7 +1865,7 @@ pub fn session(board: &str, routes: &str, to: &str) -> Result<String, String> {
         Err(_) => return Err(format!("`{}` isn't there; `swiftroute import` writes it beside the board", path)),
     };
     let m = parse(&src)?;
-    if !(m.is("swiftroute-map") || m.is("wend-map")) {
+    if !m.is("swiftroute-map") {
         return Err(format!("`{}` is not a map that `swiftroute import` wrote", path));
     }
     let quote = m.get("parser").and_then(|p| p.get("string_quote")).and_then(|q| q.at(1)).and_then(|q| q.chars().next()).unwrap_or('"');

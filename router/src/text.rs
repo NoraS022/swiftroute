@@ -54,11 +54,9 @@ pub fn is(word: &[u8], text: &str) -> bool {
     word == text.as_bytes()
 }
 
-/// Is this the first word of a SwiftRoute file of this kind (`board`, `routes`, ...)? Files from before
-/// 2026-12-23 say `wend-`, the project's first name, and so does the KiCad bridge.
+/// Is this the first word of a SwiftRoute file of this kind (`board`, `routes`, ...)?
 pub fn header(word: &[u8], kind: &str) -> bool {
-    let rest = word.strip_prefix(b"swiftroute-").or_else(|| word.strip_prefix(b"wend-"));
-    rest == Some(kind.as_bytes())
+    word.strip_prefix(b"swiftroute-") == Some(kind.as_bytes())
 }
 
 pub fn string(word: &[u8]) -> String {
