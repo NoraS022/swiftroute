@@ -68,6 +68,7 @@ An experiment that works, by one author, not yet used for a board that was made.
 | Agent Bud, finished by an agent at the desk (`docs/DESK.md`) | **131 of 131** | 579 | | 27, all starved thermals |
 | BLDC, seed 4, finished at the desk | **112 of 112** | 155 | | 0 |
 | 12 random boards with electrical specs | all | | 5 to 38 s | 0 |
+| 13 popular open-source boards, such as HackRF One and LumenPnP | 7 boards in full, 99% of all connections | | 17 to 441 s | 0 |
 
 **Complete is not the same as ready to make.** The two real boards were routed without an electrical spec. Scored against a draft spec with estimated currents, the finished Agent Bud has 50 of 155 checks over their limit, among them its core supplies ([examples/agentbud](examples/agentbud/README.md)).
 

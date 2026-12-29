@@ -582,3 +582,89 @@ With file conversion the median is 6.5 s (19 s before). The machine was probably
 The first four taught the fixes in b36c26d and are all clean since. The memory cap decided most of the other two routers' results here; they were not tried with more. cm5io, too big for 1.5 GB before, is clean in 979 MB.
 
 **Still open:** rp2040-devboard (3 open), rp2350-pico2-bb48 (12), cvbs-mipi-bridge (1), cm4-lvds-adapter (5 mask errors). From DSN, copper text and mask openings are missing.
+
+## Popular open-source boards, 2026-12-29
+
+![SwiftRoute and four other routers on 13 boards](img/popular-boards.svg)
+
+Thirteen well-known boards, routed again from nothing. The makers' parts, outline and rules were kept; their tracks, vias and copper pours were removed. Each result was judged by KiCad 10's own check, counting only errors that the bare board didn't have. SwiftRoute is commit ef9c6bd, the rivals are fastroute 0.2.0, Freerouting 2.6.0, KiCadRoutingTools 376728b and trouting 0.5.2 (e795e70).
+
+### Connections open / rule errors
+
+| Board (connections) | SwiftRoute | SwiftRoute DSN | fastroute | Freerouting | KiCadRoutingTools | trouting |
+|---|---|---|---|---|---|---|
+| Ferris Sweep (90) | **clean** | 0 / 2 | 1 / 1 | 2 / 2 | no board | no board |
+| TOTEM (212) | **clean** | 0 / 8 | 0 / 39 | 0 / 49 | 0 / 71 | 0 / 1 |
+| VESC 4 (308) | **clean** | **clean** | **clean** | 1 / 14 | no board | **clean** |
+| moteus r5 (319) | 8 / 0 | 32 / 1 | 17 / 0 | 22 / 9 | no board | 6 / 0 |
+| Lily58 Pro (322) | **clean** | 0 / 29 | 0 / 17 | 0 / 11 | **clean** | **clean** |
+| Corne (482) | 7 / 0 | 98 / 32 | 54 / 46 | 54 / 195 | no board | no board |
+| Sofle RGB (529) | **clean** | 0 / 63 | 5 / 18 | 0 / 32 | **clean** | no board |
+| USB Armory Mk II (772) | 4 / 0 | 1 / 49 | 193 / 1 | 89 / 23 | no board | **clean** |
+| Glasgow C3 (811) | 31 / 0 | 55 / 2 | 83 / 4 | 193 / 13 | no board | no board |
+| LumenPnP mainboard (813) | **clean** | 0 / 503 | 56 / 499 | 0 / 499 | no board | no board |
+| HackRF One (1,016) | **clean** | 0 / 117 | 27 / 211 | 0 / 218 | no board | no board |
+| LibreVNA (1,389) | 13 / 0 | 13 / 23 | 7 / 63 | 23 / 47 | no board | no board |
+| A64-OLinuXino (1,474) | 20 / 0 | 59 / 66 | 302 / 22 | 364 / 49 | no board | no board |
+| **Clean, of 13** | 7 | 1 | 1 | 0 | 2 | 3 |
+
+### Vias, track, time and memory
+
+Vias / track in mm / seconds / peak MB. Boards a router left incomplete are in brackets: less copper there is no merit.
+
+| Board | SwiftRoute | SwiftRoute DSN | fastroute | Freerouting | KiCadRoutingTools | trouting |
+|---|---|---|---|---|---|---|
+| Ferris Sweep | 13 / 2,836 / 17 / 217 | 12 / 2,850 / 13 / 122 | (8 / 2,999 / 75 / 880) | (17 / 2,945 / 305 / 1,392) | – | – |
+| TOTEM | 63 / 6,244 / 36 / 169 | 83 / 6,099 / 37 / 166 | 58 / 6,503 / 58 / 1,505 | 101 / 6,445 / 86 / 1,246 | 224 / 6,305 / 78 / 645 | 177 / 6,036 / 634 / 1,901 |
+| VESC 4 | 106 / 1,854 / 18 / 35 | 110 / 1,871 / 18 / 35 | 115 / 2,495 / 389 / 1,374 | (134 / 2,446 / 904 / 1,233) | – | 165 / 1,989 / 238 / 846 |
+| moteus r5 | (122 / 1,549 / 208 / 297) | (125 / 1,443 / 139 / 231) | (113 / 1,706 / 300 / 1,321) | (126 / 1,766 / 904 / 1,214) | – | (172 / 1,469 / 209 / 2,912) |
+| Lily58 Pro | 72 / 4,610 / 22 / 74 | 59 / 4,707 / 15 / 75 | 141 / 4,111 / 20 / 2,304 | 137 / 4,047 / 74 / 1,486 | 231 / 4,004 / 81 / 832 | 221 / 3,602 / 229 / 1,324 |
+| Corne | (432 / 9,667 / 281 / 414) | (187 / 5,228 / 120 / 276) | (234 / 7,084 / 645 / 1,537) | (384 / 7,419 / 905 / 1,171) | – | – |
+| Sofle RGB | 346 / 6,414 / 151 / 203 | 340 / 6,691 / 148 / 203 | (367 / 7,351 / 326 / 1,736) | 376 / 7,433 / 183 / 1,461 | 606 / 7,021 / 285 / 1,603 | – |
+| USB Armory Mk II | (376 / 3,563 / 351 / 229) | (396 / 3,865 / 493 / 209) | (70 / 1,794 / 493 / 1,821) | (391 / 3,257 / 606 / 1,222) | – | 559 / 3,734 / 600 / 1,696 |
+| Glasgow C3 | (294 / 4,171 / 380 / 196) | (378 / 4,032 / 513 / 283) | (203 / 4,071 / 600 / 1,022) | (262 / 2,867 / 605 / 1,377) | – | – |
+| LumenPnP mainboard | 228 / 7,714 / 211 / 193 | 256 / 7,522 / 304 / 295 | (241 / 8,761 / 436 / 1,589) | 353 / 8,504 / 279 / 2,916 | – | – |
+| HackRF One | 286 / 8,438 / 204 / 157 | 279 / 8,454 / 185 / 160 | (330 / 8,152 / 519 / 1,998) | 436 / 9,096 / 417 / 2,953 | – | – |
+| LibreVNA | (403 / 8,492 / 441 / 620) | (373 / 8,621 / 561 / 617) | (466 / 8,886 / 583 / 2,596) | (501 / 8,558 / 606 / 1,264) | – | – |
+| A64-OLinuXino | (874 / 13,086 / 414 / 306) | (887 / 12,640 / 549 / 268) | (506 / 6,735 / 601 / 1,497) | (782 / 6,101 / 606 / 1,181) | – | – |
+
+### Rivals next to SwiftRoute
+
+Totals over the boards that both connected in full, divided by SwiftRoute's.
+
+| Router | Boards | Time | Processor time | Memory | Vias | Track |
+|---|---|---|---|---|---|---|
+| fastroute | 3 | 6.16× | 17.02× | 18.66× | 1.30× | 1.03× |
+| Freerouting | 5 | 1.66× | 5.62× | 12.64× | 1.41× | 1.06× |
+| KiCadRoutingTools | 3 | 2.13× | 2.07× | 6.92× | 2.21× | 1.00× |
+| trouting | 3 | 14.53× | 33.42× | 14.66× | 2.34× | 0.91× |
+
+### Electrical score, six generated boards
+
+| Router | Over the limit | Voltage drop | Heat | Noise | Vias |
+|---|---|---|---|---|---|
+| SwiftRoute, told the currents | 6 of 440 | 0 | 0 | 1 | 546 |
+| SwiftRoute | 80 of 440 | 18 | 28 | 7 | 433 |
+| SwiftRoute DSN | 79 of 440 | 21 | 28 | 6 | 429 |
+| fastroute | 104 of 440 | 21 | 33 | 5 | 567 |
+| Freerouting | 117 of 440 | 22 | 36 | 7 | 611 |
+| KiCadRoutingTools | 81 of 428 | 23 | 25 | 4 | 633 |
+| trouting | 96 of 440 | 16 | 33 | 11 | 633 |
+
+### What it shows
+
+- SwiftRoute from KiCad finished 7 of 13 boards cleanly and wrote no rule errors on any.
+- **trouting did better on two boards:** USB Armory Mk II (clean, SwiftRoute leaves 4 open) and moteus r5 (6 open against 8). It needs more vias, processor time and memory, and wrote nothing for eight boards.
+- **fastroute left fewer open on LibreVNA** (7 against 13), with 63 errors.
+- Without being told the currents, SwiftRoute's electrical score is no better than KiCadRoutingTools'.
+
+### Read these numbers with care
+
+- **SwiftRoute was improved on these boards while testing; the rivals were not.** At first try it had 4 of the 7 smallest boards clean, now 5.
+- **Limits:** the seven smallest boards had 300 s and 1.5 GB. Rivals that failed or ran out got a second run with 900 s and 3 GB, and the better run counts. The six large boards had 600 s and 3 GB, once. SwiftRoute's runs are the 300 s and 600 s ones; with 900 s it left the same connections open on Corne and moteus r5.
+- **DSN files can't carry KiCad's hole-clearance rule**, so routers that read them can't obey it. That explains many of the errors in those three columns.
+- **Error counts have a ceiling.** KiCad stops at 199 or 499 of a kind, so high counts are minimums.
+- **Time is approximate.** The computer was busy with other work. The ratios rest on 3 to 5 boards for each rival.
+- **Ferris Sweep:** three connections between its two separate halves can't be routed and aren't counted.
+- **Lily58 Pro, Sofle RGB, VESC 4 and A64-OLinuXino** predate some of KiCad 10's rules. The defaults that KiCad adds were set to the makers' values, for every router.
+- **Electrical:** the six generated boards of 2026-12-24. The rivals' runs are from that day, SwiftRoute's are new.
