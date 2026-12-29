@@ -70,7 +70,7 @@ SwiftRoute is free to use, change and share, for paid work too. The [license](LI
 
 A company is large if it has **50 or more people, or 10 million USD or more in yearly revenue**, counted together with its parent and sister companies. Using SwiftRoute there, or for a job that one ordered from you, takes a separate license. Selling your own product to a large company doesn't.
 
-This makes SwiftRoute source-available rather than open source. The files that work with KiCad's Python module are under the [GPL](LICENSE-GPL-3.0.txt) instead, as KiCad is; each says so at its top. **For a separate license:** the contact address is not set yet.
+This makes SwiftRoute source-available rather than open source. The files that work with KiCad's Python module are under the [GPL](LICENSE-GPL-3.0.txt) instead, as KiCad is; each says so at its top. **For a separate license**, contact [@noras022 on X](https://x.com/noras022).
 
 ## Good to know
 
